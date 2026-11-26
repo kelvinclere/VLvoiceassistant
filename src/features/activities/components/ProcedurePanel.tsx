@@ -1,4 +1,5 @@
-import { Check, ChevronRight, ChevronLeft } from 'lucide-react';
+import { useEffect, useRef } from 'react';
+import { Check, ChevronRight, ChevronLeft, Volume2 } from 'lucide-react';
 import type { LabActivity } from '../../types/activities.js';
 
 type PanelState = 'open' | 'collapsed' | 'hidden';
@@ -7,6 +8,8 @@ interface ProcedurePanelProps {
   activity: LabActivity;
   stepsProgress: boolean[];
   activeStep?: number;
+  /** Step (1-based) the voice assistant is reading aloud right now. */
+  readingStep?: number | null;
   panelState: PanelState;
   setPanelState: (state: PanelState) => void;
   onNextActivity?: () => void;
@@ -17,11 +20,22 @@ export default function ProcedurePanel({
   activity,
   stepsProgress = [],
   activeStep,
+  readingStep,
   panelState,
   setPanelState,
   onNextActivity,
   onPreviousActivity,
 }: ProcedurePanelProps) {
+  const stepsRef = useRef<HTMLDivElement | null>(null);
+
+  // Keep the step being read aloud in view.
+  useEffect(() => {
+    if (!readingStep) return;
+    stepsRef.current
+      ?.querySelector(`[data-step-index="${readingStep - 1}"]`)
+      ?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, [readingStep]);
+
   if (panelState === 'hidden') {
     return null;
   }
@@ -137,7 +151,7 @@ export default function ProcedurePanel({
         </button>
       </div>
 
-      <div style={{ flex: 1, overflowY: 'auto' }}>
+      <div ref={stepsRef} style={{ flex: 1, overflowY: 'auto' }}>
         <div
           style={{
             padding: '14px 16px',
@@ -157,9 +171,15 @@ export default function ProcedurePanel({
             {activity.steps.map((step, stepIndex) => {
               const isStepCompleted = stepsProgress[stepIndex];
               const isStepActive = stepIndex === currentStep;
+              const isBeingRead = readingStep === stepIndex + 1;
 
               return (
-                <div key={step.id ?? stepIndex} className="relative flex gap-3 pb-3">
+                <div
+                  key={step.id ?? stepIndex}
+                  data-step-index={stepIndex}
+                  className={`relative flex gap-3 pb-3 ${isBeingRead ? 'rounded-md bg-blue-50 outline outline-2 outline-offset-2 outline-blue-500' : ''}`}
+                  aria-current={isBeingRead ? 'step' : undefined}
+                >
                   {stepIndex < activity.steps.length - 1 && (
                     <div className={`absolute left-[0.6875rem] top-6 h-[calc(100%-0.75rem)] w-0.5 ${
                       isStepCompleted ? 'bg-emerald-500' : 'bg-slate-200'
@@ -175,6 +195,11 @@ export default function ProcedurePanel({
                     {isStepCompleted ? <Check size={13} strokeWidth={3} /> : stepIndex + 1}
                   </div>
                   <div className="min-w-0 flex-1">
+                  {isBeingRead && (
+                    <div className="mb-1 flex items-center gap-1 text-[0.7rem] font-black uppercase tracking-wide text-blue-700">
+                      <Volume2 size={13} aria-hidden="true" /> Reading aloud: say “okay” or “yes”
+                    </div>
+                  )}
                   <span
                     style={{
                       color: isStepCompleted ? '#15803d' : isStepActive ? '#000000' : '#64748b',

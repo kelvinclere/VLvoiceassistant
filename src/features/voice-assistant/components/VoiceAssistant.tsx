@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronUp, Hash, Mic, MicOff, Send, Volume2 } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, Hash, ListOrdered, Mic, MicOff, RotateCcw, Send, Volume2 } from 'lucide-react';
 import type { ApparatusItem } from '../../../shared/types/lab';
 import type { LabActivity } from '../../types/activities';
 import { ACTIVITY_2_SAMPLES, HOUSEHOLD_SAMPLES, STANDARD_REFERENCE_SAMPLES } from '../../../shared/constants/lab';
@@ -24,6 +24,8 @@ interface VoiceAssistantProps {
     onReset: () => void;
     onActivityChange: (activity: ActivityId) => void;
     onTableChange: (sample: string, field: ObservationField, value: string) => void;
+    /** Tells the layout which procedure step (1-based) is being read aloud, or null. */
+    onReadingStepChange?: (step: number | null) => void;
 }
 
 interface Badge {
@@ -69,6 +71,56 @@ const earlyCommandKey = (alternatives: string[]) => {
     }
     return null;
 };
+
+// ---------- Replies while the procedure is being read step by step ----------
+
+type WalkReply = 'confirm' | 'repeat' | 'back' | 'hint' | 'exit';
+
+/**
+ * Words that mean "yes, go on". Includes what speech engines commonly hear instead of
+ * "okay" / "yes" (ok, okey, o k, kay, yeah, yep...) and Kiswahili replies (sawa, ndio).
+ */
+const CONFIRM_WORDS = new Set([
+    'yes', 'yess', 'yea', 'yeah', 'yeh', 'yah', 'ya', 'yep', 'yup', 'yas', 'aye',
+    'ok', 'okay', 'okey', 'okie', 'oky', 'oki', 'okk', 'o', 'k', 'kay', 'kk', 'hokay', 'ochay',
+    'alright', 'alrighty', 'right', 'sure', 'fine', 'good', 'great', 'cool', 'got', 'understood', 'understand',
+    'done', 'confirm', 'confirmed', 'correct', 'next', 'continue', 'proceed', 'ready', 'go', 'ahead', 'on', 'carry',
+    'sawa', 'ndio', 'ndiyo', 'naam', 'endelea', 'poa',
+]);
+/** Words that may surround a reply without changing its meaning. */
+const FILLER_WORDS = new Set([
+    'please', 'thanks', 'thank', 'you', 'i', 'it', 'its', 'that', 'is', 'the', 'a', 'step', 'lab', 'assistant',
+    'um', 'uh', 'umm', 'uhm', 'hmm', 'mm', 'oh', 'so', 'well', 'and', 'very', 'all', 'then', 'now', 'lets', 'let', 'us',
+    'me', 'have', 'heard', 'asante', 'tafadhali',
+]);
+const REPEAT_RE = /^(repeat|repeat (it|that|again|the step|step)|again|say (it|that) again|once more|one more time|pardon|sorry|what|huh|come again|i (did not|didnt) (hear|get|understand)( (it|that))?|no|nope|not yet|rudia|tena)$/;
+const BACK_RE = /^(back|go back|previous( step)?|last step|before that)$/;
+const HINT_RE = /^(hint|give me a hint|explain|explain (it|that)|help|more detail|tell me more)$/;
+const EXIT_RE = /^(stop|stop reading|skip|skip (it|this|the procedure|procedure|steps|reading)|enough|cancel|quiet|be quiet|shut up|i know|start|lets start|begin|start (the )?(experiment|activity)|stop (the )?(procedure|steps))$/;
+
+const walkTokens = (text: string) =>
+    text.toLowerCase().replace(/[’']/g, '').replace(/[^a-z ]/g, ' ').replace(/\s+/g, ' ').trim();
+
+const classifyWalkReply = (alternatives: string[]): WalkReply | null => {
+    for (const alt of alternatives) {
+        const text = walkTokens(alt);
+        if (!text) continue;
+        const words = text.split(' ');
+        if (words.length <= 6 && words.some(w => CONFIRM_WORDS.has(w)) && words.every(w => CONFIRM_WORDS.has(w) || FILLER_WORDS.has(w))) return 'confirm';
+        // Drop politeness so "please repeat" or "lab, stop reading" still match.
+        const core = text.replace(/\b(please|can you|could you|lab|assistant|um|uh|oh|so|well)\b/g, ' ').replace(/\s+/g, ' ').trim();
+        if (REPEAT_RE.test(core)) return 'repeat';
+        if (BACK_RE.test(core)) return 'back';
+        if (HINT_RE.test(core)) return 'hint';
+        if (EXIT_RE.test(core)) return 'exit';
+    }
+    return null;
+};
+
+/** Re-prompt this long after a step was read if the learner has not answered. */
+const WALK_REPROMPT_MS = 12000;
+
+const endSentence = (text: string) => (/[.!?]$/.test(text.trim()) ? text.trim() : `${text.trim()}.`);
 
 const readStorage = (key: string) => {
     try {
@@ -176,7 +228,7 @@ const HELP_GROUPS: Array<{ title: string; examples: string[] }> = [
     { title: 'Step by step', examples: ['pick up 3', 'left / right / up / down', 'a little left', 'over 7', 'drop', 'put it back'] },
     { title: 'Actions', examples: ['squeeze 4', 'tear 2', 'dip 8', 'fold 5', 'grind', 'stir 6', 'shake 6'] },
     { title: 'Results table', examples: ['open the table', 'record vinegar red litmus red', 'record vinegar is acid', 'verify vinegar'] },
-    { title: 'Guidance', examples: ['what next', 'hint', 'read all steps', 'repeat', 'speak slower'] },
+    { title: 'Guidance', examples: ['read procedure (then say okay or yes after each step)', 'what next', 'hint', 'repeat', 'stop reading', 'speak slower'] },
     { title: 'Ask about the science', examples: ['what is an acid', 'what is an indicator', 'what does blue litmus do', 'how do I know if it is a base', 'why grind the petals'] },
     { title: 'Lab', examples: ['undo', 'redo', 'reset', 'next activity', 'activity 3', 'okay', 'go to sleep', 'wake up'] },
 ];
@@ -195,6 +247,7 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
     onReset,
     onActivityChange,
     onTableChange,
+    onReadingStepChange,
 }) => {
     const [enabled, setEnabled] = useState(() => readStorage(STORAGE_ENABLED) === 'true' || new URLSearchParams(window.location.search).get('voice') === 'on');
     const [lang, setLang] = useState(() => readStorage(STORAGE_LANG) || (navigator.language?.startsWith('en') ? navigator.language : 'en-KE'));
@@ -234,6 +287,20 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
     const busyRef = useRef(false);
     const queueRef = useRef<string[][]>([]);
     const asleepRef = useRef(false);
+    /** Step-by-step reading of the procedure: which step (0-based) is waiting for "okay". */
+    const walkRef = useRef<{ index: number; reprompted: boolean } | null>(null);
+    const walkTokenRef = useRef(0);
+    const walkTimerRef = useRef<number | null>(null);
+    const [walkStep, setWalkStep] = useState<number | null>(null);
+    /** Shown when speech was heard but ignored, so the learner knows to speak up. */
+    const [captureNote, setCaptureNote] = useState('');
+    const activityRef = useRef(activity);
+    const onReadingStepChangeRef = useRef(onReadingStepChange);
+
+    useEffect(() => {
+        activityRef.current = activity;
+        onReadingStepChangeRef.current = onReadingStepChange;
+    }, [activity, onReadingStepChange]);
 
     useEffect(() => {
         apparatusRef.current = apparatusList;
@@ -257,19 +324,130 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
     }, [activeActivity]);
 
     const handleCommandRef = useRef<(alternatives: string[]) => void>(() => undefined);
+    const commandKey = useCallback((alternatives: string[]) => {
+        if (walkRef.current) {
+            const reply = classifyWalkReply(alternatives);
+            if (reply) return `walk:${reply}`;
+        }
+        return earlyCommandKey(alternatives);
+    }, []);
+    const onRejected = useCallback((reason: 'too-quiet' | 'unsure', alternatives: string[]) => {
+        // While reading the procedure, a short "yes" / "okay" is accepted even if it was quiet.
+        if (walkRef.current && classifyWalkReply(alternatives)) return true;
+        setCaptureNote(reason === 'too-quiet'
+            ? `Heard "${alternatives[0]}" but it was too quiet. Move closer to the microphone, or switch to "Hear all voices".`
+            : `Not sure I heard "${alternatives[0]}" correctly. Please say it again, clearly.`);
+        return false;
+    }, []);
     const speech = useSpeech({
         lang,
         nearVoiceOnly,
-        commandKey: earlyCommandKey,
+        commandKey,
+        onRejected,
         onCommand: useCallback((alts: string[]) => handleCommandRef.current(alts), []),
     });
     const { speak, startListening, stopListening, status } = speech;
 
-    const say = useCallback((text: string) => {
+    const say = useCallback((text: string, onEnd?: () => void) => {
         lastReplyRef.current = text;
         setReply(text);
-        speak(text);
+        speak(text, { onEnd });
     }, [speak]);
+
+    // ---------- Reading the procedure step by step ----------
+
+    const clearWalkTimer = useCallback(() => {
+        if (walkTimerRef.current) window.clearTimeout(walkTimerRef.current);
+        walkTimerRef.current = null;
+    }, []);
+
+    const setWalk = useCallback((index: number | null) => {
+        walkRef.current = index === null ? null : { index, reprompted: false };
+        setWalkStep(index);
+        onReadingStepChangeRef.current?.(index === null ? null : index + 1);
+    }, []);
+
+    /** After a step has been read, gently ask once more if the learner says nothing. */
+    const armReprompt = useCallback((token: number) => {
+        clearWalkTimer();
+        if (walkTokenRef.current !== token || !walkRef.current) return;
+        walkTimerRef.current = window.setTimeout(() => {
+            walkTimerRef.current = null;
+            const walk = walkRef.current;
+            if (walkTokenRef.current !== token || !walk || walk.reprompted || busyRef.current) return;
+            walk.reprompted = true;
+            say('Say okay or yes when you are ready for the next step, or say repeat to hear it again.');
+        }, WALK_REPROMPT_MS);
+    }, [clearWalkTimer, say]);
+
+    const readWalkStep = useCallback((index: number, prefix = '') => {
+        const steps = activityRef.current.steps;
+        const step = steps[index];
+        if (!step) return;
+        setWalk(index);
+        const last = index === steps.length - 1;
+        const ask = last ? 'That is the last step. Say okay to finish.' : 'Say okay or yes for the next step.';
+        const token = ++walkTokenRef.current;
+        clearWalkTimer();
+        say(`${prefix}Step ${index + 1} of ${steps.length}. ${endSentence(step.txt)} ${ask}`, () => armReprompt(token));
+    }, [armReprompt, clearWalkTimer, say, setWalk]);
+
+    const startWalkthrough = useCallback((prefix = '') => {
+        const { label, steps } = activityRef.current;
+        if (steps.length === 0) {
+            say(`${prefix}This activity has no steps.`);
+            return;
+        }
+        readWalkStep(0, `${prefix}${endSentence(label)} There ${steps.length === 1 ? 'is 1 step' : `are ${steps.length} steps`}. I will read them one at a time. After each step, say okay or yes. `);
+    }, [readWalkStep, say]);
+
+    const endWalkthrough = useCallback(() => {
+        walkTokenRef.current += 1;
+        clearWalkTimer();
+        if (walkRef.current) setWalk(null);
+    }, [clearWalkTimer, setWalk]);
+
+    const readStepRef = useRef<() => string>(() => '');
+
+    const handleWalkReply = useCallback((reply: WalkReply) => {
+        const walk = walkRef.current;
+        if (!walk) return;
+        const steps = activityRef.current.steps;
+        switch (reply) {
+            case 'confirm':
+                if (walk.index < steps.length - 1) {
+                    readWalkStep(walk.index + 1);
+                } else {
+                    endWalkthrough();
+                    say(`Great, that is the whole procedure. Let us begin. ${readStepRef.current()}`);
+                }
+                return;
+            case 'repeat':
+                readWalkStep(walk.index);
+                return;
+            case 'back':
+                readWalkStep(Math.max(0, walk.index - 1));
+                return;
+            case 'hint': {
+                const hint = steps[walk.index]?.hint;
+                if (!hint) {
+                    readWalkStep(walk.index, 'There is no extra hint for this step. ');
+                    return;
+                }
+                const token = ++walkTokenRef.current;
+                walk.reprompted = false;
+                say(`Hint: ${endSentence(hint)} Say okay to continue.`, () => armReprompt(token));
+                return;
+            }
+            case 'exit':
+                endWalkthrough();
+                say(`Okay, I stopped reading. ${readStepRef.current()} Say "read procedure" to hear the steps again.`);
+        }
+    }, [armReprompt, endWalkthrough, readWalkStep, say]);
+
+    /** A lab pop-up is open: its own "okay" / "yes" buttons take priority over the walkthrough. */
+    const labDialogOpen = () =>
+        Array.from(document.querySelectorAll('[role="dialog"]')).some(d => !d.closest('.voice-assistant-panel'));
 
     // ---------- Finding apparatus on screen ----------
 
@@ -801,6 +979,12 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
         return `Step ${activeStep} of ${activity.steps.length}: ${step.txt}`;
     }, [activity, activeStep]);
 
+    useEffect(() => {
+        readStepRef.current = readStep;
+    }, [readStep]);
+
+    useEffect(() => () => clearWalkTimer(), [clearWalkTimer]);
+
     const rememberChoice = (intent: Intent, resolution: Resolution) => {
         if (!resolution.ok && resolution.choices) pendingRef.current = { intent, candidates: resolution.choices };
         return resolution.ok ? null : resolution.message;
@@ -871,7 +1055,9 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
                 return step?.hint ? `Hint: ${step.hint}` : readStep();
             }
             case 'readAllSteps':
-                return `${activity.label}. ` + activity.steps.map((s, i) => `Step ${i + 1}${completedSteps.includes(i + 1) ? ', done' : ''}: ${s.txt}`).join(' ');
+                // Read one step at a time and wait for "okay" / "yes" before the next.
+                startWalkthrough();
+                return null;
             case 'listItems': {
                 const items = getCandidates();
                 const bench = items.filter(c => !c.item?.isStored && !c.item?.parentId);
@@ -1123,7 +1309,7 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
             }
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [activeActivity, activity, activeStep, completedSteps, clickByLabel, ensureReachable, finishHold, findFreeBenchPoint, getCandidates, hoverOverItem, matchSample, moveHeldTo, onActivityChange, onRedo, onReset, onTableChange, onUndo, pickUp, readStep, resolveRef, say, setShelfDoors, speech, squirtWashBottleInto]);
+    }, [activeActivity, activity, activeStep, startWalkthrough, clickByLabel, ensureReachable, finishHold, findFreeBenchPoint, getCandidates, hoverOverItem, matchSample, moveHeldTo, onActivityChange, onRedo, onReset, onTableChange, onUndo, pickUp, readStep, resolveRef, say, setShelfDoors, speech, squirtWashBottleInto]);
 
     useEffect(() => {
         runIntentRef.current = runIntent;
@@ -1136,9 +1322,33 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
         try {
             while (queueRef.current.length > 0) {
                 const alternatives = queueRef.current.shift()!;
+                setHeard(alternatives[0]);
+                setCaptureNote('');
+                clearWalkTimer();
+                if (walkRef.current && !labDialogOpen()) {
+                    const walkReply = classifyWalkReply(alternatives);
+                    if (walkReply) {
+                        handleWalkReply(walkReply);
+                        continue;
+                    }
+                }
                 const parsed = alternatives.map(parseCommand);
                 const intent = parsed.find(p => p.type !== 'unknown') || parsed[0];
-                setHeard(alternatives[0]);
+                if (walkRef.current && !labDialogOpen()) {
+                    if (intent.type === 'unknown') {
+                        // Probably a misheard "okay": ask again rather than leaving the walkthrough.
+                        const token = walkTokenRef.current;
+                        say('Sorry, I did not catch that. Say okay or yes for the next step, or say repeat.', () => armReprompt(token));
+                        continue;
+                    }
+                    if (intent.type === 'ask') {
+                        const token = walkTokenRef.current;
+                        say(`${intent.answer} Say okay to continue with the steps.`, () => armReprompt(token));
+                        continue;
+                    }
+                    // Any other real command means the learner wants to get on with the lab.
+                    if (intent.type !== 'readAllSteps') endWalkthrough();
+                }
                 if (intent.type !== 'choose') pendingRef.current = null;
                 let message: string | null;
                 if (intent.type === 'choose' && !pendingRef.current) {
@@ -1157,7 +1367,7 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
             busyRef.current = false;
             setBusy(false);
         }
-    }, [runIntent, say]);
+    }, [armReprompt, clearWalkTimer, endWalkthrough, handleWalkReply, runIntent, say]);
 
     const handleCommand = useCallback((alternatives: string[]) => {
         const first = alternatives[0]?.toLowerCase() || '';
@@ -1186,8 +1396,11 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
     useEffect(() => {
         writeStorage(STORAGE_ENABLED, String(enabled));
         if (enabled) startListening();
-        else stopListening();
-    }, [enabled, startListening, stopListening]);
+        else {
+            stopListening();
+            endWalkthrough();
+        }
+    }, [enabled, startListening, stopListening, endWalkthrough]);
 
     useEffect(() => {
         writeStorage(STORAGE_LANG, lang);
@@ -1201,7 +1414,12 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
     useEffect(() => {
         if (status === 'listening' && !announcedEnableRef.current) {
             announcedEnableRef.current = true;
-            say(`Voice assistant ready. ${readStep()} Say "help" at any time.`);
+            // At the start of an activity, read the procedure one step at a time.
+            const fresh = completedSteps.length === 0 && activeStep <= 1;
+            window.setTimeout(() => {
+                if (fresh) startWalkthrough('Voice assistant ready. ');
+                else say(`Voice assistant ready. ${readStep()} Say "read procedure" to hear the steps one by one, or "help" at any time.`);
+            }, 0);
         }
         if (status === 'off') announcedEnableRef.current = false;
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1233,9 +1451,16 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
         previousStepRef.current = { activity: activeActivity, step: activeStep };
         if (!enabled) return;
         if (previous.activity !== activeActivity) {
-            say(`${activity.label}. ${readStep()}`);
-        } else if (activeStep > previous.step) {
-            say(`Well done, step ${previous.step} is complete. ${readStep()}`);
+            const fresh = completedSteps.length === 0;
+            const message = `${activity.label}. ${readStep()} Say "read procedure" to hear the steps one by one.`;
+            window.setTimeout(() => {
+                endWalkthrough();
+                if (fresh) startWalkthrough();
+                else say(message);
+            }, 0);
+        } else if (activeStep > previous.step && !walkRef.current) {
+            const message = `Well done, step ${previous.step} is complete. ${readStep()}`;
+            window.setTimeout(() => say(message), 0);
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [activeActivity, activeStep]);
@@ -1329,6 +1554,50 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
                                 <span className={speech.interim ? 'italic text-slate-500' : ''}>{speech.interim || heard}</span>
                             </div>
                         )}
+                        {captureNote && (
+                            <div className="rounded-md border border-orange-300 bg-orange-50 px-2 py-1 text-xs font-semibold text-orange-900" role="status">
+                                {captureNote}
+                            </div>
+                        )}
+                        {walkStep !== null && (
+                            <div className="rounded-md border border-blue-300 bg-blue-50 p-2" role="group" aria-label="Procedure reading">
+                                <div className="mb-1.5 text-xs font-black uppercase tracking-wide text-blue-800">
+                                    Reading step {walkStep + 1} of {activity.steps.length}: say “okay” or “yes”
+                                </div>
+                                <div className="flex flex-wrap gap-1.5">
+                                    <button
+                                        type="button"
+                                        onClick={() => { clearWalkTimer(); handleWalkReply('confirm'); }}
+                                        className="flex items-center gap-1 rounded-md bg-blue-700 px-2.5 py-1 text-xs font-bold text-white hover:bg-blue-800"
+                                    >
+                                        <Check size={14} /> Okay
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => { clearWalkTimer(); handleWalkReply('repeat'); }}
+                                        className="flex items-center gap-1 rounded-md border border-blue-300 bg-white px-2 py-1 text-xs font-bold text-blue-800 hover:bg-blue-100"
+                                    >
+                                        <RotateCcw size={14} /> Repeat
+                                    </button>
+                                    {walkStep > 0 && (
+                                        <button
+                                            type="button"
+                                            onClick={() => { clearWalkTimer(); handleWalkReply('back'); }}
+                                            className="rounded-md border border-blue-300 bg-white px-2 py-1 text-xs font-bold text-blue-800 hover:bg-blue-100"
+                                        >
+                                            Back
+                                        </button>
+                                    )}
+                                    <button
+                                        type="button"
+                                        onClick={() => { clearWalkTimer(); handleWalkReply('exit'); }}
+                                        className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                                    >
+                                        Stop reading
+                                    </button>
+                                </div>
+                            </div>
+                        )}
                         {reply && (
                             <div className="flex max-h-[5.5rem] gap-1.5 overflow-y-auto rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-sm font-semibold text-slate-900">
                                 <Volume2 size={16} className="mt-0.5 shrink-0 text-amber-700" aria-hidden="true" />
@@ -1361,6 +1630,16 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
                             >
                                 <Hash size={14} /> {showNumbers ? 'Hide numbers' : 'Show numbers'}
                             </button>
+                            {walkStep === null && (
+                                <button
+                                    type="button"
+                                    onClick={() => startWalkthrough()}
+                                    className="flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                                    title="Read the procedure aloud one step at a time"
+                                >
+                                    <ListOrdered size={14} /> Read procedure
+                                </button>
+                            )}
                             <button
                                 type="button"
                                 onClick={() => setShowHelp(current => !current)}

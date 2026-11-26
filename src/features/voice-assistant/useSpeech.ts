@@ -35,13 +35,20 @@ const INTERIM_STABLE_MS = 450;
 /** Delay before restarting recognition after the browser ends it. */
 const RESTART_DELAY_MS = 40;
 /** A result counts as "near" only if loud speech was heard this recently. */
-const NEAR_VOICE_WINDOW_MS = 2500;
+const NEAR_VOICE_WINDOW_MS = 4000;
 /** Speech must be this many times louder than the background noise to count as the nearest speaker. */
-const NEAR_VOICE_RATIO = 3.2;
-/** Absolute loudness floor (RMS, 0..1) for the nearest speaker. */
-const NEAR_VOICE_MIN_RMS = 0.012;
-/** Final results the engine itself is this unsure about are dropped (only when it reports a confidence). */
-const MIN_CONFIDENCE = 0.25;
+const NEAR_VOICE_RATIO = 2;
+/** Absolute loudness floor (RMS, 0..1) for the nearest speaker. Kept low so quiet microphones still work. */
+const NEAR_VOICE_MIN_RMS = 0.005;
+/**
+ * Final results the engine itself is this unsure about are dropped (only when it reports a confidence).
+ * Kept low: short replies such as "yes" or "okay" often get low scores even when heard correctly.
+ */
+const MIN_CONFIDENCE = 0.08;
+/** Time after the assistant stops talking before speech is accepted again (avoids hearing its own echo). */
+const AFTER_SPEECH_GUARD_MS = 200;
+
+export type RejectReason = 'too-quiet' | 'unsure';
 
 interface UseSpeechOptions {
     lang: string;
@@ -54,6 +61,17 @@ interface UseSpeechOptions {
     commandKey?: (alternatives: string[]) => string | null;
     /** Only accept speech from the nearest (loudest) voice. */
     nearVoiceOnly?: boolean;
+    /**
+     * Called when speech was heard but is about to be ignored, so the learner can be told why.
+     * Return true to accept it anyway (for example a clear "yes" the loudness check missed).
+     */
+    onRejected?: (reason: RejectReason, alternatives: string[]) => boolean;
+}
+
+export interface SpeakOptions {
+    interrupt?: boolean;
+    /** Called once the utterance has finished (or failed / was cancelled). */
+    onEnd?: () => void;
 }
 
 /**
@@ -121,7 +139,7 @@ class VoiceLevelGate {
     }
 }
 
-export const useSpeech = ({ lang, onCommand, commandKey, nearVoiceOnly = true }: UseSpeechOptions) => {
+export const useSpeech = ({ lang, onCommand, commandKey, nearVoiceOnly = true, onRejected }: UseSpeechOptions) => {
     const [status, setStatus] = useState<ListeningStatus>(() => (getRecognitionCtor() ? 'off' : 'unsupported'));
     const [interim, setInterim] = useState('');
     const [isSpeaking, setIsSpeaking] = useState(false);
@@ -133,6 +151,7 @@ export const useSpeech = ({ lang, onCommand, commandKey, nearVoiceOnly = true }:
     const onCommandRef = useRef(onCommand);
     const commandKeyRef = useRef(commandKey);
     const nearVoiceOnlyRef = useRef(nearVoiceOnly);
+    const onRejectedRef = useRef(onRejected);
     const restartTimerRef = useRef<number | null>(null);
     const startRecognitionRef = useRef<() => void>(() => undefined);
     const gateRef = useRef<VoiceLevelGate | null>(null);
@@ -144,7 +163,8 @@ export const useSpeech = ({ lang, onCommand, commandKey, nearVoiceOnly = true }:
         onCommandRef.current = onCommand;
         commandKeyRef.current = commandKey;
         nearVoiceOnlyRef.current = nearVoiceOnly;
-    }, [onCommand, commandKey, nearVoiceOnly]);
+        onRejectedRef.current = onRejected;
+    }, [onCommand, commandKey, nearVoiceOnly, onRejected]);
 
     const clearInterimTimer = () => {
         if (interimTimerRef.current) window.clearTimeout(interimTimerRef.current);
@@ -215,9 +235,11 @@ export const useSpeech = ({ lang, onCommand, commandKey, nearVoiceOnly = true }:
                         if (!key || key === early.key) continue;
                     }
                     if (talking || !alternatives[0]) continue;
+                    // A result we already understand as a command is trusted even when the engine is unsure.
+                    const understood = !!commandKeyRef.current?.(alternatives);
                     const confidence = result[0].confidence;
-                    if (confidence > 0 && confidence < MIN_CONFIDENCE) continue;
-                    if (!isNear()) continue;
+                    if (!understood && confidence > 0 && confidence < MIN_CONFIDENCE && !onRejectedRef.current?.('unsure', alternatives)) continue;
+                    if (!isNear() && !onRejectedRef.current?.('too-quiet', alternatives)) continue;
                     clearInterimTimer();
                     setInterim('');
                     onCommandRef.current(alternatives);
@@ -316,9 +338,12 @@ export const useSpeech = ({ lang, onCommand, commandKey, nearVoiceOnly = true }:
         window.speechSynthesis?.cancel();
     }, []);
 
-    const speak = useCallback((text: string, options?: { interrupt?: boolean }) => {
+    const speak = useCallback((text: string, options?: SpeakOptions) => {
         const synth = window.speechSynthesis;
-        if (!synth || !text) return;
+        if (!synth || !text) {
+            options?.onEnd?.();
+            return;
+        }
         if (options?.interrupt !== false) synth.cancel();
         const utterance = new SpeechSynthesisUtterance(text);
         utterance.lang = lang;
@@ -326,12 +351,17 @@ export const useSpeech = ({ lang, onCommand, commandKey, nearVoiceOnly = true }:
         const voices = synth.getVoices();
         const voice = voices.find(v => v.lang === lang) || voices.find(v => v.lang.startsWith(lang.split('-')[0]));
         if (voice) utterance.voice = voice;
-        utterance.onstart = () => setIsSpeaking(true);
-        utterance.onend = () => {
+        let finished = false;
+        const finish = () => {
+            if (finished) return;
+            finished = true;
             setIsSpeaking(false);
-            speakingUntilRef.current = Date.now() + 250;
+            speakingUntilRef.current = Date.now() + AFTER_SPEECH_GUARD_MS;
+            options?.onEnd?.();
         };
-        utterance.onerror = () => setIsSpeaking(false);
+        utterance.onstart = () => setIsSpeaking(true);
+        utterance.onend = finish;
+        utterance.onerror = finish;
         // Rough guard window in case onstart fires late.
         speakingUntilRef.current = Date.now() + Math.min(15000, 600 + text.length * 70);
         synth.speak(utterance);

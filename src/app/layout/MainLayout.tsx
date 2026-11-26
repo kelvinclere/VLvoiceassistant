@@ -389,6 +389,8 @@ const Layout: React.FC = () => {
     const [activeActivity, setActiveActivity] = useState<ActivityId>('Activity 1');
     const [activityMenuOpen, setActivityMenuOpen] = useState(false);
     const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+    /** Procedure step (1-based) the voice assistant is reading aloud, or null. */
+    const [voiceReadingStep, setVoiceReadingStep] = useState<number | null>(null);
     const [procedurePanelStates, setProcedurePanelStates] = useState<Record<ActivityId, PanelState>>({
         'Activity 1': 'open',
         'Activity 2': 'open',
@@ -2701,6 +2703,7 @@ const Layout: React.FC = () => {
                     activity={activeProcedure}
                     stepsProgress={stepsProgress}
                     activeStep={activitySteps[activeActivity].active}
+                    readingStep={voiceReadingStep}
                     panelState={procedurePanelState}
                     setPanelState={setActiveProcedurePanelState}
                     onNextActivity={handleNextActivity}
@@ -2845,6 +2848,7 @@ const Layout: React.FC = () => {
                 onReset={handleReset}
                 onActivityChange={handleActivityChange}
                 onTableChange={handleTableChange}
+                onReadingStepChange={setVoiceReadingStep}
             />
             <DragOverlay dropAnimation={null}>
                 {activeOverlayItem && (
