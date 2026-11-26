@@ -977,16 +977,24 @@ const Layout: React.FC = () => {
         const dropperPos = getAbsolutePos(dropper);
         const tipX = dropperPos.x + 1.05;
         const tipY = dropperPos.y + 6.05;
-        const targetTube = apparatusList.find(candidate => {
-            if (candidate.isStored || candidate.type !== 'test-tube') return false;
-            if (candidate.id === dropper.parentId) return true;
-            const tubePos = getAbsolutePos(candidate);
-            const tubeWidth = 34.5 / 16;
-            return tipX >= tubePos.x - 1.2 &&
-                tipX <= tubePos.x + tubeWidth + 1.2 &&
-                tipY >= tubePos.y - 3.0 &&
-                tipY <= tubePos.y + 8.5;
-        });
+        const tubeWidth = 34.5 / 16;
+        // The tube the dropper sits in wins; otherwise the nearest tube around the tip.
+        // (Neighbouring tubes' hit areas overlap, so taking the first match could pick
+        // the tube next door and raise a false mixing warning.)
+        const parentTube = apparatusList.find(candidate =>
+            candidate.id === dropper.parentId && candidate.type === 'test-tube' && !candidate.isStored);
+        const nearbyTubes = apparatusList
+            .filter(candidate => {
+                if (candidate.isStored || candidate.type !== 'test-tube') return false;
+                const tubePos = getAbsolutePos(candidate);
+                return tipX >= tubePos.x - 1.2 &&
+                    tipX <= tubePos.x + tubeWidth + 1.2 &&
+                    tipY >= tubePos.y - 3.0 &&
+                    tipY <= tubePos.y + 8.5;
+            })
+            .map(candidate => ({ candidate, gap: Math.abs(getAbsolutePos(candidate).x + tubeWidth / 2 - tipX) }))
+            .sort((a, b) => a.gap - b.gap);
+        const targetTube = parentTube ?? nearbyTubes[0]?.candidate;
 
         if (
             !targetTube ||

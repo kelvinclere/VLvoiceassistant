@@ -74,7 +74,7 @@ const earlyCommandKey = (alternatives: string[]) => {
 
 // ---------- Replies while the procedure is being read step by step ----------
 
-type WalkReply = 'confirm' | 'repeat' | 'back' | 'hint' | 'exit';
+type WalkReply = 'confirm' | 'repeat' | 'back' | 'hint' | 'skip' | 'exit';
 
 /**
  * Words that mean "yes, go on". Includes what speech engines commonly hear instead of
@@ -96,7 +96,8 @@ const FILLER_WORDS = new Set([
 const REPEAT_RE = /^(repeat|repeat (it|that|again|the step|step)|again|say (it|that) again|once more|one more time|pardon|sorry|what|huh|come again|i (did not|didnt) (hear|get|understand)( (it|that))?|no|nope|not yet|rudia|tena)$/;
 const BACK_RE = /^(back|go back|previous( step)?|last step|before that)$/;
 const HINT_RE = /^(hint|give me a hint|explain|explain (it|that)|help|more detail|tell me more)$/;
-const EXIT_RE = /^(stop|stop reading|skip|skip (it|this|the procedure|procedure|steps|reading)|enough|cancel|quiet|be quiet|shut up|i know|start|lets start|begin|start (the )?(experiment|activity)|stop (the )?(procedure|steps))$/;
+const SKIP_RE = /^(skip|skip (it|this|this step|step|that)|next one|move on|i (will|ll) do (it|this|that)( myself)?|let me do (it|this|that))$/;
+const EXIT_RE = /^(stop|stop reading|stop (the )?(procedure|steps|guide|guiding)|skip (the )?(procedure|steps|reading)|enough|cancel|quiet|be quiet|shut up|i know)$/;
 
 const walkTokens = (text: string) =>
     text.toLowerCase().replace(/[’']/g, '').replace(/[^a-z ]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -112,6 +113,7 @@ const classifyWalkReply = (alternatives: string[]): WalkReply | null => {
         if (REPEAT_RE.test(core)) return 'repeat';
         if (BACK_RE.test(core)) return 'back';
         if (HINT_RE.test(core)) return 'hint';
+        if (SKIP_RE.test(core)) return 'skip';
         if (EXIT_RE.test(core)) return 'exit';
     }
     return null;
@@ -119,6 +121,8 @@ const classifyWalkReply = (alternatives: string[]): WalkReply | null => {
 
 /** Re-prompt this long after a step was read if the learner has not answered. */
 const WALK_REPROMPT_MS = 12000;
+
+const NO_EXTRACT = 'There is no hibiscus extract yet. Prepare it in Activity 1 and put the beaker back on the shelf first';
 
 const endSentence = (text: string) => (/[.!?]$/.test(text.trim()) ? text.trim() : `${text.trim()}.`);
 
@@ -288,7 +292,12 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
     const queueRef = useRef<string[][]>([]);
     const asleepRef = useRef(false);
     /** Step-by-step reading of the procedure: which step (0-based) is waiting for "okay". */
-    const walkRef = useRef<{ index: number; reprompted: boolean } | null>(null);
+    const walkRef = useRef<{ index: number; reprompted: boolean; performing?: boolean; failed?: boolean } | null>(null);
+    /** Performs a procedure step in the lab; set once the lab actions below are defined. */
+    const performStepRef = useRef<(index: number) => Promise<void>>(async () => undefined);
+    const completedStepsRef = useRef(completedSteps);
+    /** Whether a step (0-based) counts as done; refined once the step plans are defined. */
+    const stepDoneRef = useRef<(index: number) => boolean>(index => completedStepsRef.current.includes(index + 1));
     const walkTokenRef = useRef(0);
     const walkTimerRef = useRef<number | null>(null);
     const [walkStep, setWalkStep] = useState<number | null>(null);
@@ -300,7 +309,8 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
     useEffect(() => {
         activityRef.current = activity;
         onReadingStepChangeRef.current = onReadingStepChange;
-    }, [activity, onReadingStepChange]);
+        completedStepsRef.current = completedSteps;
+    }, [activity, onReadingStepChange, completedSteps]);
 
     useEffect(() => {
         apparatusRef.current = apparatusList;
@@ -386,7 +396,9 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
         if (!step) return;
         setWalk(index);
         const last = index === steps.length - 1;
-        const ask = last ? 'That is the last step. Say okay to finish.' : 'Say okay or yes for the next step.';
+        const ask = stepDoneRef.current(index)
+            ? 'This step is already done. Say okay to continue.'
+            : `${last ? 'That is the last step. ' : ''}Say okay or yes, and I will do it.`;
         const token = ++walkTokenRef.current;
         clearWalkTimer();
         say(`${prefix}Step ${index + 1} of ${steps.length}. ${endSentence(step.txt)} ${ask}`, () => armReprompt(token));
@@ -398,7 +410,11 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
             say(`${prefix}This activity has no steps.`);
             return;
         }
-        readWalkStep(0, `${prefix}${endSentence(label)} There ${steps.length === 1 ? 'is 1 step' : `are ${steps.length} steps`}. I will read them one at a time. After each step, say okay or yes. `);
+        // Start at the first step that is not done yet.
+        const first = steps.findIndex((_, i) => !stepDoneRef.current(i));
+        const start = first === -1 ? 0 : first;
+        const where = start > 0 ? `You are on step ${start + 1}. ` : '';
+        readWalkStep(start, `${prefix}${endSentence(label)} There ${steps.length === 1 ? 'is 1 step' : `are ${steps.length} steps`}. I will read them one at a time. After each step, say okay or yes, and I will do it in the lab. ${where}`);
     }, [readWalkStep, say]);
 
     const endWalkthrough = useCallback(() => {
@@ -409,18 +425,34 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
 
     const readStepRef = useRef<() => string>(() => '');
 
-    const handleWalkReply = useCallback((reply: WalkReply) => {
+    /** Read the step after `index`, or finish when it was the last one. */
+    const advanceWalk = useCallback((index: number, prefix = '') => {
+        const steps = activityRef.current.steps;
+        if (index < steps.length - 1) {
+            readWalkStep(index + 1, prefix);
+            return;
+        }
+        endWalkthrough();
+        const allDone = steps.every((_, i) => stepDoneRef.current(i));
+        say(`${prefix}That was the last step of ${activityRef.current.label}.${allDone ? ' Say "next activity" when you are ready.' : ` ${readStepRef.current()}`}`);
+    }, [endWalkthrough, readWalkStep, say]);
+
+    const handleWalkReply = useCallback(async (reply: WalkReply) => {
         const walk = walkRef.current;
-        if (!walk) return;
+        if (!walk || walk.performing) return;
         const steps = activityRef.current.steps;
         switch (reply) {
             case 'confirm':
-                if (walk.index < steps.length - 1) {
-                    readWalkStep(walk.index + 1);
-                } else {
-                    endWalkthrough();
-                    say(`Great, that is the whole procedure. Let us begin. ${readStepRef.current()}`);
+                // "Okay" means: do this step now, then read the next one.
+                walk.performing = true;
+                try {
+                    await performStepRef.current(walk.index);
+                } finally {
+                    if (walkRef.current) walkRef.current.performing = false;
                 }
+                return;
+            case 'skip':
+                advanceWalk(walk.index, 'Okay, skipping that step. ');
                 return;
             case 'repeat':
                 readWalkStep(walk.index);
@@ -443,7 +475,7 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
                 endWalkthrough();
                 say(`Okay, I stopped reading. ${readStepRef.current()} Say "read procedure" to hear the steps again.`);
         }
-    }, [armReprompt, endWalkthrough, readWalkStep, say]);
+    }, [advanceWalk, armReprompt, endWalkthrough, readWalkStep, say]);
 
     /** A lab pop-up is open: its own "okay" / "yes" buttons take priority over the walkthrough. */
     const labDialogOpen = () =>
@@ -646,22 +678,40 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
     const findFreeBenchPoint = useCallback((excludeId?: string): Point | null => {
         const workspace = workspaceRef.current?.getBoundingClientRect();
         if (!workspace) return null;
+        // Compare the whole footprint of the item being placed with every item already on the
+        // bench (edges, not centres), so wide things like racks and the trash can are avoided.
+        const placing = excludeId ? findElement(excludeId)?.getBoundingClientRect() : undefined;
+        const halfW = Math.min(workspace.width * 0.25, (placing?.width || 60) / 2);
+        const halfH = Math.min(workspace.height * 0.2, (placing?.height || 60) / 2);
         const occupied = getCandidates()
             .filter(c => c.id !== excludeId && !c.item?.isStored && !c.item?.parentId)
-            .map(c => getElementCenter(c.element));
+            .map(c => {
+                const r = c.element.getBoundingClientRect();
+                // Keep well clear of the trash can: things dropped over it are thrown away.
+                const margin = c.item?.type === 'trash-can' ? 24 : 0;
+                return { left: r.left - margin, right: r.right + margin, top: r.top - margin, bottom: r.bottom + margin };
+            });
+        // The lab empties droppers squeezed over the sink, so nothing should overlap its zone.
+        const sinkLeft = workspace.left + workspace.width * (525 / 800) - 6;
+        const gap = (r: { left: number; right: number; top: number; bottom: number }, p: Point) => Math.hypot(
+            Math.max(r.left - (p.x + halfW), 0, (p.x - halfW) - r.right),
+            Math.max(r.top - (p.y + halfH), 0, (p.y - halfH) - r.bottom),
+        );
         let best: Point | null = null;
         let bestDistance = -1;
-        for (let fx = 0.12; fx <= 0.58; fx += 0.05) {
-            for (const fy of [0.68, 0.6]) {
+        for (let fx = 0.1; fx <= 0.64; fx += 0.03) {
+            for (const fy of [0.68, 0.6, 0.76, 0.84]) {
                 const point = { x: workspace.left + workspace.width * fx, y: workspace.top + workspace.height * fy };
-                const distance = occupied.length ? Math.min(...occupied.map(o => Math.hypot(o.x - point.x, o.y - point.y))) : 9999;
-                if (distance > bestDistance) {
+                if (point.x + halfW > sinkLeft || point.y + halfH > workspace.bottom - 8) continue;
+                const distance = occupied.length ? Math.min(...occupied.map(r => gap(r, point))) : 9999;
+                // Prefer the upper rows (closer to the usual working area) when spots are equally free.
+                if (distance > bestDistance + 4) {
                     bestDistance = distance;
                     best = point;
                 }
             }
         }
-        return best;
+        return best || { x: workspace.left + workspace.width * 0.3, y: workspace.top + workspace.height * 0.68 };
     }, [getCandidates, workspaceRef]);
 
     const sinkPoint = useCallback((): Point | null => {
@@ -771,6 +821,9 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
         await hand.moveTo(point, 650);
         await wait(160);
         if (isTargetGlowing(targetId) === 'valid') return true;
+        // The lab never highlights a bottle for a dropper, so there is nothing to search for:
+        // putting a dropper back in its bottle just needs the tip over the opening.
+        if (targetItem?.type === 'reagent-bottle') return true;
         // The lab's idea of where a racked tube sits can differ slightly from where it is drawn,
         // so search a little around (mostly below) the aim point until the target glows.
         for (const dy of [1, 2, 3, 0, 4, -1]) {
@@ -1202,6 +1255,8 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
                 const placed = apparatusRef.current.find(a => a.id === candidate.id);
                 const host = placed?.parentId ? apparatusRef.current.find(a => a.id === placed.parentId) : undefined;
                 if (intent.target.kind === 'item' && placed?.type === 'dropper') {
+                    const wanted = resolveRef(intent.target.ref);
+                    if (host?.type === 'reagent-bottle' && wanted.ok && wanted.candidate.id === host.id) return `Put the dropper back in ${host.label || 'its bottle'}.`;
                     if (!host || host.type === 'reagent-bottle') return `The dropper did not reach the target. Say "pick up ${candidate.n}", then move it a little and say "drop".`;
                     // Putting a full dropper into a tube means "add some": squeeze once for the learner.
                     if (host.type === 'test-tube' && (placed.fullness || 0) > 0) {
@@ -1315,6 +1370,340 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
         runIntentRef.current = runIntent;
     }, [runIntent]);
 
+    // ---------- Doing a procedure step for the learner ----------
+
+    /**
+     * What the assistant does for each step once the learner says "okay".
+     * `run` returns null when it finished, or a short reason when it could not.
+     * Steps that ask for the learner's own observations have `learner` instead:
+     * the assistant prepares what it can and the learner gives the answer.
+     */
+    type StepPlan = {
+        doing: string;
+        run?: () => Promise<string | null>;
+        learner?: string;
+        /** Custom check for steps the lab does not tick off itself. */
+        done?: () => boolean;
+        /** Run once the learner has done their part of a `learner` step. */
+        afterLearner?: () => Promise<unknown>;
+        /** Always carry out the action, even if the lab already counts the step as done. */
+        alwaysRun?: boolean;
+    };
+
+    const stepPlan = useCallback((activityId: ActivityId, index: number): StepPlan | null => {
+        const items = () => apparatusRef.current;
+        const get = (id?: string) => (id ? items().find(a => a.id === id) : undefined);
+        const ref = (id: string): ItemRef => ({ kind: 'number', n: getNumber(id) });
+        const onto = (id: string): PlaceTarget => ({ kind: 'item', ref: ref(id) });
+        const act = (intent: Intent) => runIntentRef.current(intent);
+        const move = (id: string, target: PlaceTarget) => act({ type: 'move', item: ref(id), target });
+        const byNumber = (id: string) => Number(id.match(/(\d+)$/)?.[1] || 0);
+
+        const mortar = () => items().find(a => a.type === 'mortar');
+        const pestle = () => items().find(a => a.type === 'pestle');
+        const extract = () => items().find(a => a.type === 'beaker' && a.label === 'Hibiscus Extract');
+        const rackTubes = (rackId: string) => items()
+            .filter(a => a.type === 'test-tube' && a.parentId === rackId)
+            .sort((a, b) => byNumber(a.id) - byNumber(b.id));
+
+        /** Bring an item out of the cabinet onto the bench (if it is not there already). */
+        const toBench = async (id?: string) => {
+            const item = get(id);
+            if (!item) return 'I cannot find it in this activity.';
+            if (!item.isStored) return null;
+            await move(item.id, { kind: 'bench' });
+            await wait(300);
+            return get(id)?.isStored ? `I could not take ${item.label || item.type.replace(/-/g, ' ')} out of the cabinet.` : null;
+        };
+        const toCabinet = async (id?: string) => {
+            const item = get(id);
+            if (!item) return 'I cannot find it in this activity.';
+            if (item.isStored) return null;
+            await move(item.id, { kind: 'cabinet' });
+            await wait(300);
+            return get(id)?.isStored ? null : `I could not put ${item.label || item.type.replace(/-/g, ' ')} back on the shelf.`;
+        };
+        /** Take the pestle out of the mortar so the mortar can be poured. */
+        const removePestle = async () => {
+            const p = pestle();
+            const m = mortar();
+            if (p && m && p.parentId === m.id) await move(p.id, { kind: 'bench' });
+        };
+        /** Use each reagent bottle's own dropper to put its sample into the matching tube of a rack. */
+        const addSamples = async (rackId: string) => {
+            const rack = get(rackId);
+            if (!rack) return 'I cannot find the test tube rack.';
+            if (rack.isStored) {
+                const problem = await toBench(rackId);
+                if (problem) return problem;
+            }
+            const bottles = items().filter(a => a.type === 'reagent-bottle');
+            const tubes = rackTubes(rackId);
+            for (let i = 0; i < tubes.length && i < bottles.length; i += 1) {
+                const tube = get(tubes[i].id);
+                if (!tube || (tube.fullness || 0) > 0) continue;
+                const bottle = get(bottles[i].id)!;
+                // Bottles stay on their shelf: open it, lift the bottle's own dropper out (which fills it),
+                // add the sample to the tube, then return the dropper to its bottle.
+                if (bottle.isStored && bottle.storage) await setShelfDoors(true, bottle.storage.shelfIndex + 1);
+                const dropper = items().find(a => a.type === 'dropper' && a.parentId === bottle.id);
+                if (!dropper) return `The ${bottle.label} dropper is not in its bottle. Put it back first.`;
+                await move(bottle.id, onto(tube.id));
+                await wait(300);
+                if ((get(tube.id)?.fullness || 0) <= 0) return `I could not add ${bottle.label} to test tube ${i + 1}.`;
+                if (labDialogOpen()) return `The lab showed a warning while adding ${bottle.label}.`;
+                await move(dropper.id, onto(bottle.id));
+                await wait(250);
+            }
+            return null;
+        };
+        /** Fill a clean dropper with hibiscus extract and add drops to every tube of a rack. */
+        const addIndicator = async (rackId: string) => {
+            if (!extract()) return NO_EXTRACT;
+            const problem = await toBench(extract()?.id);
+            if (problem) return problem;
+            const beaker = extract()!;
+            const cleanDroppers = items().filter(a => a.type === 'dropper' && !a.label && !items().find(b => b.id === a.parentId && b.type === 'reagent-bottle'));
+            const dropper = cleanDroppers.find(d => !d.isStored) || cleanDroppers[0];
+            if (!dropper) return 'I cannot find a clean dropper.';
+            const outProblem = await toBench(dropper.id);
+            if (outProblem) return outProblem;
+            for (const tube of rackTubes(rackId)) {
+                if (get(tube.id)?.hasIndicator || !(get(tube.id)?.fullness)) continue;
+                // Dip the empty dropper into the extract and squeeze to draw some up.
+                if (!(get(dropper.id)?.fullness)) {
+                    await move(dropper.id, onto(beaker.id));
+                    await wait(200);
+                    await act({ type: 'action', action: 'squeeze', item: ref(dropper.id) });
+                    if (!(get(dropper.id)?.fullness)) return 'I could not fill the dropper with hibiscus extract.';
+                }
+                await move(dropper.id, onto(tube.id));
+                await wait(300);
+                if (!get(tube.id)?.hasIndicator) return 'I could not add the indicator to every test tube.';
+            }
+            return null;
+        };
+        /** Tear a litmus strip of one colour and dip it into each filled tube. */
+        const dipLitmus = async (colour: 'red' | 'blue') => {
+            const booklet = items().find(a => a.type === 'litmus-booklet' && a.id.includes(colour));
+            if (!booklet) return `There is no ${colour} litmus booklet here.`;
+            const tubes = items().filter(a => a.type === 'test-tube' && (a.fullness || 0) > 0)
+                .sort((a, b) => byNumber(a.id) - byNumber(b.id));
+            if (tubes.length === 0) return 'Add the sample solutions to the test tubes first.';
+            for (const tube of tubes) {
+                const isStrip = (a: ApparatusItem) => a.type === 'litmus-paper' && (a.originalLitmusColor === colour || a.label?.toLowerCase().startsWith(colour));
+                const before = new Set(items().filter(a => isStrip(a) && a.parentId !== booklet.id).map(a => a.id));
+                await act({ type: 'action', action: 'tear', item: ref(booklet.id) });
+                await wait(300);
+                const strip = items().find(a => isStrip(a) && a.parentId !== booklet.id && !before.has(a.id) && !a.isDipped);
+                if (!strip) return `I could not tear a ${colour} litmus strip.`;
+                await move(strip.id, onto(tube.id));
+                await wait(400);
+                if (!get(strip.id)?.isDipped) return `I could not dip the ${colour} litmus strip into the test tube.`;
+            }
+            return null;
+        };
+        const openTable = async () => {
+            if (!document.querySelector('button[aria-label^="Verify "], [data-observation-table]')) await act({ type: 'table' });
+        };
+        const verifyAll = async () => {
+            await openTable();
+            await wait(300);
+            const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>('button[aria-label^="Verify "]')).filter(b => !b.disabled);
+            for (const button of buttons) {
+                button.click();
+                await wait(200);
+            }
+            return buttons.length ? null : 'There is nothing to verify yet. Record your results first.';
+        };
+        const recordFor = (what: string) => ({
+            doing: 'opening the observation table',
+            run: async () => {
+                await openTable();
+                return null;
+            },
+            learner: `Now it is your turn. Look at each test tube and tell me ${what}. For example, say: record vinegar red. I will move on when every row is filled in.`,
+        });
+
+        const plans: Record<ActivityId, StepPlan[]> = {
+            'Activity 1': [
+                { doing: 'moving the mortar to the workbench', run: () => toBench(mortar()?.id) },
+                {
+                    doing: 'pouring the hibiscus petals into the mortar',
+                    run: async () => {
+                        const dish = items().find(a => a.type === 'petri-dish');
+                        const m = mortar();
+                        if (!dish || !m) return 'I cannot find the petri dish or the mortar.';
+                        if (m.isStored) await toBench(m.id);
+                        await toBench(dish.id);
+                        await move(dish.id, onto(m.id));
+                        await wait(1500);
+                        if ((mortar()?.petalLevel || 0) <= 0) return 'The petals did not go into the mortar.';
+                        await toCabinet(dish.id); // the empty dish goes back to the shelf
+                        return null;
+                    },
+                },
+                {
+                    doing: 'grinding the petals with the pestle',
+                    run: async () => {
+                        await act({ type: 'grind' });
+                        await removePestle();
+                        return null;
+                    },
+                },
+                {
+                    doing: 'adding distilled water from the wash bottle, then grinding again',
+                    run: async () => {
+                        const m = mortar();
+                        const bottle = get('beaker-water') || items().find(a => a.tooltip === 'Wash Bottle');
+                        if (!m || !bottle) return 'I cannot find the wash bottle or the mortar.';
+                        await removePestle();
+                        await toBench(bottle.id);
+                        await move(bottle.id, onto(m.id));
+                        await wait(300);
+                        if ((mortar()?.fullness || 0) < 10) return 'Not enough water went into the mortar.';
+                        if ((mortar()?.grindLevel || 0) < 100) await act({ type: 'grind' });
+                        await removePestle();
+                        return null;
+                    },
+                },
+                { doing: 'moving the empty beaker to the workbench', run: () => toBench(get('beaker-collection')?.id || items().find(a => a.label === 'Empty Beaker')?.id) },
+                {
+                    doing: 'decanting the mortar into the beaker',
+                    run: async () => {
+                        const beakerId = get('beaker-collection')?.id || items().find(a => a.type === 'beaker' && a.label === 'Empty Beaker' && !a.isStored)?.id;
+                        const m = mortar();
+                        if (!m || !beakerId) return 'I cannot find the mortar or the empty beaker.';
+                        await removePestle();
+                        await toBench(beakerId);
+                        // Pour a few times if needed until the beaker holds the extract.
+                        for (let attempt = 0; attempt < 3 && !completedStepsRef.current.includes(6); attempt += 1) {
+                            await move(m.id, onto(beakerId));
+                            await wait(1800);
+                        }
+                        return null;
+                    },
+                },
+                {
+                    doing: 'putting the beaker of extract back on the shelf',
+                    run: () => toCabinet(extract()?.id),
+                    done: () => !!extract()?.isStored,
+                },
+            ],
+            'Activity 2': [
+                { doing: 'moving the beaker of hibiscus extract to the workbench', run: async () => (extract() ? toBench(extract()?.id) : NO_EXTRACT) },
+                { doing: 'moving the test tube rack to the workbench', run: () => toBench('test-tube-rack-act1') },
+                { doing: 'adding the six sample solutions to the test tubes', run: () => addSamples('test-tube-rack-act1') },
+                { doing: 'adding hibiscus extract to each test tube with a clean dropper', run: () => addIndicator('test-tube-rack-act1') },
+                recordFor('the colour you see in the Hibiscus Flower Indicator column'),
+                { doing: 'putting the test tube rack back on the shelf', run: () => toCabinet('test-tube-rack-act1') },
+            ],
+            'Activity 3': [
+                { doing: 'moving the reference test tube rack to the workbench', run: () => toBench('test-tube-rack-reference') },
+                { doing: 'adding hydrochloric acid, sodium hydroxide and distilled water to the reference tubes', run: () => addSamples('test-tube-rack-reference') },
+                { doing: 'adding hibiscus extract to each reference tube', run: () => addIndicator('test-tube-rack-reference') },
+                { doing: 'moving the rack of tested solutions next to the reference rack', run: () => toBench('test-tube-rack-act1') },
+                recordFor('the colour of each sample and whether it is an acid, a base or neutral, by comparing it with the reference tubes'),
+                { doing: 'pressing verify for each solution', run: verifyAll, alwaysRun: true, done: () => true },
+            ],
+            'Activity 4': [
+                { doing: 'moving the test tube rack to the workbench', run: () => toBench('test-tube-rack-act4') },
+                { doing: 'adding the six sample solutions to the test tubes', run: () => addSamples('test-tube-rack-act4') },
+                { doing: 'tearing red litmus strips and dipping them into the test tubes', run: () => dipLitmus('red') },
+                { doing: 'tearing blue litmus strips and dipping them into the test tubes', run: () => dipLitmus('blue') },
+                recordFor('what happened to the red and the blue litmus paper'),
+                {
+                    ...recordFor('whether each solution is an acid, a base or neutral'),
+                    learner: 'Now classify each solution. For example, say: record vinegar is acid. I will press verify for each row once you have classified them.',
+                    afterLearner: verifyAll,
+                },
+            ],
+        };
+        return plans[activityId]?.[index] ?? null;
+    }, [getNumber, setShelfDoors]);
+
+    /** Wait until the lab ticks off a step (its tracking runs just after the apparatus changes). */
+    const waitForStep = useCallback(async (index: number, check?: () => boolean, timeoutMs = 3000) => {
+        const isDone = () => (check ? check() : completedStepsRef.current.includes(index + 1));
+        const until = Date.now() + timeoutMs;
+        while (!isDone() && Date.now() < until) await wait(150);
+        return isDone();
+    }, []);
+
+    const isStepDone = useCallback((index: number) => {
+        const plan = stepPlan(activeActivity, index);
+        if (plan?.alwaysRun) return false;
+        return plan?.done ? plan.done() : completedStepsRef.current.includes(index + 1);
+    }, [activeActivity, stepPlan]);
+
+    useEffect(() => {
+        stepDoneRef.current = isStepDone;
+    }, [isStepDone]);
+
+    const performStep = useCallback(async (index: number) => {
+        const plan = stepPlan(activeActivity, index);
+        const stepNo = index + 1;
+        if (!plan) {
+            advanceWalk(index);
+            return;
+        }
+        if (isStepDone(index)) {
+            await plan.afterLearner?.();
+            advanceWalk(index, plan.learner ? `Well done, step ${stepNo} is complete. ` : '');
+            return;
+        }
+        // A step that needs the learner: prepare what we can, then they do their part.
+        if (plan.learner) {
+            if (plan.run) await plan.run();
+            const token = ++walkTokenRef.current;
+            say(plan.learner, () => armReprompt(token));
+            return;
+        }
+        if (walkRef.current) walkRef.current.failed = false;
+        say(`Okay, ${plan.doing}.`);
+        const problem = plan.run ? await plan.run() : null;
+        if (!walkRef.current || walkRef.current.index !== index) return; // stopped meanwhile
+        const done = await waitForStep(index, plan.done);
+        if (done && !problem) {
+            advanceWalk(index, `Done. Step ${stepNo} is complete. `);
+            return;
+        }
+        const earlierMissing = activityRef.current.steps.findIndex((_, i) => i < index && !isStepDone(i));
+        const reason = problem ? endSentence(problem)
+            : earlierMissing >= 0 ? `The lab ticks steps in order, so step ${earlierMissing + 1} needs to be done first.`
+                : '';
+        // If the lab already ticks this step (e.g. one of six tubes filled), do not auto-advance past it.
+        if (walkRef.current) walkRef.current.failed = done;
+        const token = ++walkTokenRef.current;
+        say(`I could not finish step ${stepNo} by myself. ${reason} You can do it yourself and I will carry on when it is done, say okay to let me try again, or say skip.`, () => armReprompt(token));
+    }, [activeActivity, advanceWalk, armReprompt, isStepDone, say, stepPlan, waitForStep]);
+
+    useEffect(() => {
+        performStepRef.current = performStep;
+    }, [performStep]);
+
+    // If the learner completes the step being read (by hand, or by recording results), carry on.
+    useEffect(() => {
+        const walk = walkRef.current;
+        if (!walk || walk.performing || walk.failed || busyRef.current || !isStepDone(walk.index)) return;
+        const index = walk.index;
+        const timer = window.setTimeout(() => {
+            const current = walkRef.current;
+            if (!current || current.index !== index || current.performing || busyRef.current) return;
+            const plan = stepPlan(activeActivity, index);
+            void (async () => {
+                current.performing = true;
+                try {
+                    await plan?.afterLearner?.();
+                } finally {
+                    current.performing = false;
+                }
+                advanceWalk(index, `Well done, step ${index + 1} is complete. `);
+            })();
+        }, 600);
+        return () => window.clearTimeout(timer);
+    }, [completedSteps, apparatusList, activeActivity, advanceWalk, isStepDone, stepPlan]);
+
     const processQueue = useCallback(async () => {
         if (busyRef.current) return;
         busyRef.current = true;
@@ -1328,7 +1717,7 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
                 if (walkRef.current && !labDialogOpen()) {
                     const walkReply = classifyWalkReply(alternatives);
                     if (walkReply) {
-                        handleWalkReply(walkReply);
+                        await handleWalkReply(walkReply);
                         continue;
                     }
                 }
@@ -1484,6 +1873,12 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
 
     // ---------- UI ----------
 
+    /** Buttons send the same words as voice, through the same queue. */
+    const sendTyped = (text: string) => {
+        queueRef.current.push([text]);
+        void processQueue();
+    };
+
     const submitTyped = (event: React.FormEvent) => {
         event.preventDefault();
         const text = typed.trim();
@@ -1562,19 +1957,19 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
                         {walkStep !== null && (
                             <div className="rounded-md border border-blue-300 bg-blue-50 p-2" role="group" aria-label="Procedure reading">
                                 <div className="mb-1.5 text-xs font-black uppercase tracking-wide text-blue-800">
-                                    Reading step {walkStep + 1} of {activity.steps.length}: say “okay” or “yes”
+                                    {busy ? `Doing step ${walkStep + 1} of ${activity.steps.length}…` : `Step ${walkStep + 1} of ${activity.steps.length}: say “okay” or “yes” and I will do it`}
                                 </div>
                                 <div className="flex flex-wrap gap-1.5">
                                     <button
                                         type="button"
-                                        onClick={() => { clearWalkTimer(); handleWalkReply('confirm'); }}
+                                        onClick={() => sendTyped('okay')}
                                         className="flex items-center gap-1 rounded-md bg-blue-700 px-2.5 py-1 text-xs font-bold text-white hover:bg-blue-800"
                                     >
                                         <Check size={14} /> Okay
                                     </button>
                                     <button
                                         type="button"
-                                        onClick={() => { clearWalkTimer(); handleWalkReply('repeat'); }}
+                                        onClick={() => sendTyped('repeat')}
                                         className="flex items-center gap-1 rounded-md border border-blue-300 bg-white px-2 py-1 text-xs font-bold text-blue-800 hover:bg-blue-100"
                                     >
                                         <RotateCcw size={14} /> Repeat
@@ -1582,7 +1977,7 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
                                     {walkStep > 0 && (
                                         <button
                                             type="button"
-                                            onClick={() => { clearWalkTimer(); handleWalkReply('back'); }}
+                                            onClick={() => sendTyped('back')}
                                             className="rounded-md border border-blue-300 bg-white px-2 py-1 text-xs font-bold text-blue-800 hover:bg-blue-100"
                                         >
                                             Back
@@ -1590,7 +1985,14 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
                                     )}
                                     <button
                                         type="button"
-                                        onClick={() => { clearWalkTimer(); handleWalkReply('exit'); }}
+                                        onClick={() => sendTyped('skip')}
+                                        className="rounded-md border border-blue-300 bg-white px-2 py-1 text-xs font-bold text-blue-800 hover:bg-blue-100"
+                                    >
+                                        Skip
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => sendTyped('stop reading')}
                                         className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-bold text-slate-700 hover:bg-slate-50"
                                     >
                                         Stop reading

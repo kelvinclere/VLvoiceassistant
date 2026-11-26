@@ -197,7 +197,7 @@ export default function ProcedurePanel({
                   <div className="min-w-0 flex-1">
                   {isBeingRead && (
                     <div className="mb-1 flex items-center gap-1 text-[0.7rem] font-black uppercase tracking-wide text-blue-700">
-                      <Volume2 size={13} aria-hidden="true" /> Reading aloud: say “okay” or “yes”
+                      <Volume2 size={13} aria-hidden="true" /> Reading aloud: say “okay” or “yes” to do this step
                     </div>
                   )}
                   <span
