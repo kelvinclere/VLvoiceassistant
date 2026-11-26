@@ -1,0 +1,271 @@
+import { Check, ChevronRight, ChevronLeft } from 'lucide-react';
+import type { LabActivity } from '../../types/activities.js';
+
+type PanelState = 'open' | 'collapsed' | 'hidden';
+
+interface ProcedurePanelProps {
+  activity: LabActivity;
+  stepsProgress: boolean[];
+  activeStep?: number;
+  panelState: PanelState;
+  setPanelState: (state: PanelState) => void;
+  onNextActivity?: () => void;
+  onPreviousActivity?: () => void;
+}
+
+export default function ProcedurePanel({
+  activity,
+  stepsProgress = [],
+  activeStep,
+  panelState,
+  setPanelState,
+  onNextActivity,
+  onPreviousActivity,
+}: ProcedurePanelProps) {
+  if (panelState === 'hidden') {
+    return null;
+  }
+
+  const isCompleted = stepsProgress.length > 0 && stepsProgress.every(Boolean);
+
+  const currentStepIdx = stepsProgress.findIndex((stepComplete) => !stepComplete);
+  const trackedStep = typeof activeStep === 'number' && activeStep > 0 && activeStep <= activity.steps.length
+    ? activeStep - 1
+    : null;
+  const currentStep = trackedStep ?? (currentStepIdx === -1
+    ? (stepsProgress.length > 0 ? stepsProgress.length : 0)
+    : currentStepIdx);
+
+  if (panelState === 'collapsed') {
+    return (
+      <div
+        className="left-panel panel-collapsed"
+        style={{
+          width: '48px',
+          background: 'white',
+          borderRight: '1px solid #e2e8f0',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          padding: '8px 0',
+          gap: '8px',
+          flexShrink: 0,
+        }}
+      >
+        <button
+          type="button"
+          onClick={() => setPanelState('open')}
+          aria-label="Expand procedure panel"
+          className="brand-button"
+          style={{
+            border: 'none',
+            borderRadius: 6,
+            width: 32,
+            height: 32,
+            padding: 0,
+            cursor: 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          <ChevronRight size={16} />
+        </button>
+        <div
+          style={{
+            width: '10px',
+            height: '10px',
+            borderRadius: '50%',
+            background: isCompleted ? '#16a34a' : '#2563eb',
+            border: '2px solid #2563eb',
+          }}
+          title={activity.label}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="procedure-panel-open"
+      style={{
+        width: 'clamp(18rem, 20vw, 22rem)',
+        minWidth: 'min(280px, 82vw)',
+        height: '100%',
+        background: 'white',
+        display: 'flex',
+        flexDirection: 'column',
+        borderRight: '1px solid #e2e8f0',
+        fontFamily: 'Inter, sans-serif',
+        boxShadow: '4px 0 10px rgba(0,0,0,0.02)',
+        flexShrink: 0,
+        zIndex: 10,
+      }}
+    >
+      <div
+        style={{
+          background: '#f8fafc',
+          padding: '16px',
+          borderBottom: '1px solid #e2e8f0',
+          fontWeight: '700',
+          color: '#0f172a',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          fontSize: '1.1rem',
+        }}
+      >
+        <span>PROCEDURE</span>
+        <button
+          type="button"
+          onClick={() => setPanelState('collapsed')}
+          aria-label="Collapse procedure panel"
+          className="brand-button"
+          style={{
+            border: 'none',
+            borderRadius: 6,
+            width: 32,
+            height: 32,
+            padding: 0,
+            cursor: 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          <ChevronLeft size={16} />
+        </button>
+      </div>
+
+      <div style={{ flex: 1, overflowY: 'auto' }}>
+        <div
+          style={{
+            padding: '14px 16px',
+            borderBottom: '2px solid #f59e0b',
+            background: '#fff7ed',
+            color: '#9a3412',
+            fontSize: '0.95rem',
+            fontWeight: 800,
+            lineHeight: 1.35,
+            textTransform: 'uppercase',
+          }}
+        >
+          {activity.label}
+        </div>
+        <div style={{ background: 'white', padding: '18px 18px 8px' }}>
+          <div className="flex flex-col">
+            {activity.steps.map((step, stepIndex) => {
+              const isStepCompleted = stepsProgress[stepIndex];
+              const isStepActive = stepIndex === currentStep;
+
+              return (
+                <div key={step.id ?? stepIndex} className="relative flex gap-3 pb-3">
+                  {stepIndex < activity.steps.length - 1 && (
+                    <div className={`absolute left-[0.6875rem] top-6 h-[calc(100%-0.75rem)] w-0.5 ${
+                      isStepCompleted ? 'bg-emerald-500' : 'bg-slate-200'
+                    }`} />
+                  )}
+                  <div className={`relative z-10 mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-2 text-[0.65rem] font-black ${
+                    isStepCompleted
+                      ? 'border-emerald-600 bg-emerald-600 text-white'
+                      : isStepActive
+                        ? 'border-orange-500 bg-orange-50 text-orange-700'
+                        : 'border-slate-300 bg-white text-slate-400'
+                  }`}>
+                    {isStepCompleted ? <Check size={13} strokeWidth={3} /> : stepIndex + 1}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                  <span
+                    style={{
+                      color: isStepCompleted ? '#15803d' : isStepActive ? '#000000' : '#64748b',
+                      fontSize: isStepActive ? '1.36rem' : '1.24rem',
+                      fontWeight: isStepActive ? 800 : 500,
+                      lineHeight: 1.3,
+                    }}
+                  >
+                    {step.txt}
+                  </span>
+                  {isStepActive && step.hint && (
+                  <div
+                    style={{
+                      marginTop: 8,
+                      padding: '9px 10px',
+                      borderLeft: '3px solid #f59e0b',
+                      background: '#fffbeb',
+                      color: '#000000',
+                      fontSize: '1.18rem',
+                      lineHeight: 1.4,
+                    }}
+                  >
+                    {step.hint}
+                  </div>
+                  )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+      {(onPreviousActivity || onNextActivity) && (
+        <div
+          style={{
+            marginTop: 'auto',
+            padding: '20px 16px 24px',
+            display: 'flex',
+            gap: 8,
+            justifyContent: onPreviousActivity && !onNextActivity ? 'flex-start' : onNextActivity && !onPreviousActivity ? 'flex-end' : 'center',
+            borderTop: '1px solid #e2e8f0',
+            background: 'white',
+          }}
+        >
+          {onPreviousActivity && (
+            <button
+              type="button"
+              className={activity.id === 'activity-2' ? '' : 'brand-button'}
+              onClick={onPreviousActivity}
+              style={{
+                minWidth: 92,
+                fontWeight: 700,
+                minHeight: 32,
+                borderRadius: 6,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 6,
+                ...(activity.id === 'activity-2' ? {
+                  background: '#fff7ed',
+                  border: '1px solid #fdba74',
+                  color: '#c2410c',
+                } : {}),
+              }}
+            >
+              <ChevronLeft size={16} />
+              BACK
+            </button>
+          )}
+          {onNextActivity && (
+            <button
+              type="button"
+              className="brand-button border"
+              onClick={onNextActivity}
+              style={{
+                minWidth: 92,
+                fontWeight: 700,
+                minHeight: 32,
+                borderRadius: 6,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 6,
+              }}
+            >
+              NEXT
+              <ChevronRight size={16} />
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

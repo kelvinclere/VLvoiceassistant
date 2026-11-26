@@ -1,0 +1,563 @@
+@import "tailwindcss";
+
+:root {
+  --primary-color: #0f172a;
+  --accent-color: #38bdf8;
+  --highlight-color: #f472b6;
+  --button-color: #ff6500;
+  --button-hover-color: #e95c00;
+  --bg-dark: #020617;
+  --workbench-bg: #fdfaf0;
+  --panel-bg-light: #f8fafc;
+  --border-light: #e2e8f0;
+  --glass-bg: rgba(15, 23, 42, 0.6);
+  --glass-border: rgba(255, 255, 255, 0.1);
+  --text-primary: #f8fafc;
+  --text-secondary: #94a3b8;
+
+  /* Fluid Typography Tokens */
+  --font-xs: 0.75rem;
+  --font-sm: 0.875rem;
+  --font-base: clamp(12px, 0.7vw + 0.3vh, 18px);
+  --font-lg: 1.125rem;
+  --font-xl: 1.5rem;
+  --font-2xl: 2rem;
+  --font-3xl: 3rem;
+}
+
+:root {
+  font-family: Arial, Helvetica, sans-serif, Inter, system-ui, Avenir;
+  line-height: 1.5;
+  font-weight: 400;
+
+  color-scheme: light dark;
+  color: var(--text-primary);
+  background-color: var(--workbench-bg);
+
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-size: var(--font-base);
+}
+
+body {
+  margin: 0;
+  display: flex;
+  place-content: center;
+  width: 100%;
+  height: 100%;
+  min-width: 20rem;
+  min-height: 100vh;
+  overflow: hidden;
+  background-color: var(--workbench-bg);
+}
+
+html {
+  width: 100%;
+  height: 100%;
+  background-color: var(--workbench-bg);
+}
+
+#root {
+  width: 100%;
+  height: 100%;
+}
+
+.lab-shell {
+  height: 100vh;
+  height: 100dvh;
+}
+
+.lab-shell.accessibility-mode {
+  --a11y-text: #111827;
+  --a11y-surface: #ffffff;
+  --a11y-focus: #000000;
+  --a11y-border: #111827;
+}
+
+.lab-shell.accessibility-mode :is(button, select, input, [role='button']) {
+  font-size: 1.15em;
+  font-weight: 800;
+  border-width: 2px !important;
+}
+
+.lab-shell.accessibility-mode :is(button, select, input, [role='button']):focus-visible {
+  outline: 5px solid var(--a11y-focus) !important;
+  outline-offset: 4px;
+}
+
+.lab-shell.accessibility-mode .procedure-panel-open,
+.lab-shell.accessibility-mode .observation-table-shell,
+.lab-shell.accessibility-mode .workbench-tools > div {
+  border-color: var(--a11y-border) !important;
+}
+
+.lab-shell.accessibility-mode .procedure-panel-open {
+  color: var(--a11y-text) !important;
+  font-size: 1.12rem !important;
+}
+
+.lab-shell.accessibility-mode .procedure-panel-open span,
+.lab-shell.accessibility-mode .procedure-panel-open button,
+.lab-shell.accessibility-mode .activity-select-panel,
+.lab-shell.accessibility-mode .observation-table-panel,
+.lab-shell.accessibility-mode .lab-feedback {
+  font-size: 1.15em !important;
+}
+
+.lab-shell.accessibility-mode .procedure-panel-open > div:first-child {
+  background: #000000 !important;
+  color: #ffffff !important;
+  border-color: #000000 !important;
+}
+
+.lab-shell.accessibility-mode .activity-select-panel {
+  background: #000000 !important;
+  border-color: #ffffff !important;
+}
+
+.lab-shell.accessibility-mode .activity-select-panel button,
+.lab-shell.accessibility-mode .observation-table-panel,
+.lab-shell.accessibility-mode .workbench-tools > div {
+  background: #ffffff !important;
+  color: #000000 !important;
+  border-color: #000000 !important;
+}
+
+.lab-shell.accessibility-mode .observation-table-panel :is(th, td) {
+  color: #000000 !important;
+  border-color: #000000 !important;
+}
+
+.lab-shell.accessibility-mode .lab-feedback {
+  border-width: 3px !important;
+  font-weight: 900 !important;
+  padding: 0.75rem 1rem !important;
+}
+
+.lab-shell.accessibility-mode .apparatus-container[aria-label] {
+  outline-offset: 4px;
+}
+
+.lab-shell.accessibility-mode .apparatus-container[aria-label]:focus-visible {
+  outline: 4px solid #000000;
+}
+
+.lab-main,
+.lab-stage,
+.lab-workspace-row,
+.lab-bench,
+.lab-cabinet {
+  min-width: 0;
+  min-height: 0;
+}
+
+@layer base {
+  body {
+    background-color: transparent;
+    color: #f1f5f9;
+  }
+}
+
+/* Glassmorphism Utilities */
+@layer components {
+  .glass-panel {
+    background: var(--glass-bg);
+    backdrop-filter: blur(1.25rem);
+    -webkit-backdrop-filter: blur(1.25rem);
+    border: 1px solid var(--glass-border);
+    box-shadow: 0 0.5rem 2rem 0 rgba(0, 0, 0, 0.36);
+    border-radius: 1rem;
+  }
+
+  .glass-card {
+    background-color: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 0.5rem;
+    padding: 1rem;
+    transition-property: color, background-color, border-color, text-decoration-color, fill, stroke;
+    transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+    transition-duration: 150ms;
+  }
+
+  .glass-card:hover {
+    background-color: rgba(255, 255, 255, 0.1);
+  }
+
+  .brand-button {
+    background: var(--button-color) !important;
+    border-color: var(--button-color) !important;
+    color: white !important;
+    box-shadow: 0 0.35rem 0 rgba(255, 101, 0, 0.12);
+  }
+
+  .brand-button:hover,
+  .brand-button:focus-visible {
+    background: var(--button-hover-color) !important;
+    border-color: var(--button-hover-color) !important;
+    color: white !important;
+  }
+
+  .brand-button:disabled {
+    background: var(--button-color) !important;
+    border-color: var(--button-color) !important;
+    color: white !important;
+    opacity: 0.35;
+  }
+}
+
+/* Layout Grid - Responsive */
+.simulation-grid {
+  display: grid;
+  grid-template-columns: minmax(300px, 1fr) clamp(300px, 30vw, 450px);
+  height: 100vh;
+  width: 100vw;
+  overflow: hidden;
+}
+
+.procedure-panel-placeholder {
+  display: none;
+  /* Add if needed later */
+}
+
+@keyframes shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes liquid-wobble {
+
+  0%,
+  100% {
+    transform: scaleY(1) translateY(0);
+  }
+
+  50% {
+    transform: scaleY(1.02) translateY(-1px);
+  }
+}
+
+.animate-liquid-wobble {
+  animation: liquid-wobble 0.5s ease-in-out infinite;
+  transform-origin: bottom;
+}
+
+/* Custom Grid Utilities for Cabinet */
+.grid-cols-14 {
+  display: grid;
+  grid-template-columns: repeat(14, minmax(0, 1fr));
+}
+
+@media (max-width: 1180px) {
+  .procedure-panel-open {
+    width: clamp(16rem, 24vw, 19rem) !important;
+    min-width: min(16rem, 72vw) !important;
+  }
+
+  .activity-select-panel {
+    width: clamp(16rem, 32vw, 22rem) !important;
+    padding-inline: 0.75rem !important;
+  }
+
+  .lab-cabinet {
+    width: clamp(16rem, 32vw, 22rem) !important;
+  }
+
+  .data-table-trigger {
+    right: clamp(16rem, 32vw, 22rem) !important;
+  }
+
+  .observation-table-shell {
+    left: 7rem !important;
+    right: calc(clamp(16rem, 32vw, 22rem) + 5rem) !important;
+  }
+}
+
+@media (max-width: 900px) {
+  .lab-shell {
+    flex-direction: column;
+  }
+
+  .left-panel.panel-collapsed {
+    width: 100% !important;
+    height: 3rem !important;
+    flex-direction: row !important;
+    justify-content: flex-start !important;
+    padding: 0.45rem 0.6rem !important;
+    border-right: 0 !important;
+    border-bottom: 1px solid #e2e8f0 !important;
+  }
+
+  .procedure-panel-open {
+    width: 100% !important;
+    min-width: 0 !important;
+    max-height: 38vh !important;
+    height: auto !important;
+    border-right: 0 !important;
+    border-bottom: 1px solid #e2e8f0 !important;
+  }
+
+  .lab-nav {
+    height: auto !important;
+    min-height: 6rem;
+  }
+
+  .lab-nav-tiles {
+    right: 0 !important;
+  }
+
+  .lab-nav-inner {
+    align-items: stretch !important;
+    gap: 0.5rem;
+    min-height: 6rem;
+    padding: 0.4rem;
+  }
+
+  .activity-select-panel {
+    width: min(48vw, 22rem) !important;
+    min-width: 13rem;
+    height: auto !important;
+    padding-inline: 0.5rem !important;
+  }
+
+  .activity-select-panel button {
+    min-height: 3.2rem !important;
+    padding-inline: 0.65rem !important;
+  }
+
+  .activity-select-panel span {
+    font-size: 0.72rem !important;
+  }
+
+  .workbench-tools {
+    position: relative !important;
+    left: auto !important;
+    top: auto !important;
+    align-self: center;
+  }
+
+  .data-table-trigger {
+    right: auto !important;
+    left: 0.65rem !important;
+    top: calc(100% + 0.35rem) !important;
+  }
+
+  .observation-table-shell {
+    position: fixed !important;
+    inset: 0.75rem !important;
+    z-index: 4900 !important;
+    align-items: flex-start;
+    padding-top: 4.4rem;
+  }
+
+  .observation-table-panel {
+    max-width: none !important;
+    max-height: calc(100dvh - 5.2rem);
+  }
+
+  .observation-table-panel table {
+    min-width: 34rem;
+  }
+
+  .observation-table-panel > div:last-child {
+    overflow: auto !important;
+    max-height: calc(100dvh - 9rem) !important;
+  }
+
+  .lab-stage {
+    overflow: auto !important;
+  }
+
+  .lab-workspace-row {
+    flex-direction: row !important;
+    min-width: 44rem;
+  }
+
+  .lab-bench {
+    flex: 1 1 auto;
+    min-width: 27rem;
+    min-height: 0;
+  }
+
+  .lab-cabinet {
+    width: clamp(16rem, 32vw, 22rem) !important;
+    height: auto;
+    border-left: 1px solid rgba(255,255,255,0.12) !important;
+    border-top: 0 !important;
+  }
+}
+
+@media (max-width: 560px) {
+  body {
+    min-width: 0;
+  }
+
+  .lab-nav-inner {
+    flex-wrap: wrap;
+    min-height: 7.4rem;
+  }
+
+  .workbench-tools {
+    order: 1;
+  }
+
+  .activity-select-panel {
+    order: 2;
+    flex: 1 1 100%;
+    width: 100% !important;
+    min-width: 0;
+    justify-content: stretch !important;
+  }
+
+  .activity-select-panel > div {
+    width: 100% !important;
+  }
+
+  .data-table-trigger {
+    top: calc(100% + 0.25rem) !important;
+  }
+
+  .data-table-trigger span {
+    display: none;
+  }
+
+  .lab-workspace-row {
+    min-width: 42rem;
+  }
+
+  .procedure-panel-open {
+    max-height: 42vh !important;
+  }
+}
+
+/* Silent/Invisible Scrollbars */
+* {
+  scrollbar-width: none; /* Firefox */
+  -ms-overflow-style: none; /* IE and Edge */
+}
+
+*::-webkit-scrollbar {
+  display: none; /* Chrome, Safari and Opera */
+}
+
+
+/* ---------- Voice assistant ---------- */
+/* Sits at the top-right of the workbench, just below the top bar and left of the cabinet,
+   so it never covers the procedure steps. It stays under the top bar's layer (z 4000) so the
+   observation table opens over it. */
+.voice-assistant-panel {
+  position: fixed;
+  right: calc(clamp(18.75rem, 30vw, 28.125rem) + 0.75rem);
+  top: 5.5rem;
+  z-index: 3900;
+  width: min(20rem, calc(100vw - 1.5rem));
+  border: 2px solid #b6771d;
+  border-radius: 0.75rem;
+  background: #fffdf7;
+  padding: 0.5rem 0.6rem;
+  color: #0f172a;
+  box-shadow: 0 0.75rem 2rem rgba(15, 23, 42, 0.25);
+}
+
+.voice-mic-button {
+  display: flex;
+  height: 2.75rem;
+  width: 2.75rem;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  border: 2px solid #8d5d17;
+  background: #ffffff;
+  color: #8d5d17;
+  transition: background-color 150ms, color 150ms;
+}
+
+.voice-mic-button.is-live {
+  background: #b6771d;
+  color: #ffffff;
+  animation: voice-pulse 1.8s ease-out infinite;
+}
+
+.voice-mic-button:focus-visible {
+  outline: 3px solid #0ea5e9;
+  outline-offset: 2px;
+}
+
+@keyframes voice-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(182, 119, 29, 0.55); }
+  70% { box-shadow: 0 0 0 0.75rem rgba(182, 119, 29, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(182, 119, 29, 0); }
+}
+
+.voice-number-badge {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 3800;
+  min-width: 1.6rem;
+  margin-left: -0.8rem;
+  margin-top: -0.4rem;
+  border: 2px solid #0f172a;
+  border-radius: 9999px;
+  background: #facc15;
+  padding: 0 0.3rem;
+  text-align: center;
+  font-size: 0.85rem;
+  font-weight: 900;
+  line-height: 1.35rem;
+  color: #0f172a;
+  pointer-events: none;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.35);
+}
+
+.voice-hand-cursor {
+  position: fixed;
+  left: -0.9rem;
+  top: -0.9rem;
+  z-index: 6000;
+  height: 1.8rem;
+  width: 1.8rem;
+  border: 3px solid #0ea5e9;
+  border-radius: 9999px;
+  background: rgba(14, 165, 233, 0.18);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 200ms;
+}
+
+.voice-hand-cursor[data-holding='true'] {
+  background: rgba(14, 165, 233, 0.45);
+  border-color: #0369a1;
+}
+
+@media (max-width: 1180px) {
+  .voice-assistant-panel {
+    right: calc(clamp(16rem, 32vw, 22rem) + 0.75rem);
+  }
+}
+
+@media (max-width: 900px) {
+  .voice-assistant-panel {
+    top: auto;
+    bottom: 0.75rem;
+  }
+}
+
+@media (max-width: 560px) {
+  .voice-assistant-panel {
+    right: 0.5rem;
+    left: 0.5rem;
+    width: auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .voice-mic-button.is-live { animation: none; }
+}
