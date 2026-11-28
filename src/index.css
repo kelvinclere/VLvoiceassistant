@@ -561,3 +561,149 @@ html {
 @media (prefers-reduced-motion: reduce) {
   .voice-mic-button.is-live { animation: none; }
 }
+
+/* ---------- Sign language (KSL) interpreter window ---------- */
+
+.sign-language-window {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 2px solid #1e293b;
+  border-radius: 10px;
+  background: #0f172a;
+  color: #fff;
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.28);
+}
+
+.sign-language-screen {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0.35rem 0.45rem;
+  aspect-ratio: 4 / 3;
+  max-height: 26vh;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #020617;
+}
+
+.sign-language-screen video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  cursor: pointer;
+}
+
+.sign-language-text {
+  margin: 0 0.5rem 0.3rem;
+  max-height: 5.5rem;
+  overflow-y: auto;
+  font-size: 0.8rem;
+  line-height: 1.35;
+  color: #e2e8f0;
+}
+
+/* Enlarged: a bigger window in the lower-left corner, above everything else. */
+.sign-language-window.is-enlarged {
+  position: fixed;
+  left: 1rem;
+  bottom: 1rem;
+  z-index: 6000;
+  width: min(34rem, calc(100vw - 2rem));
+}
+
+.sign-language-window.is-enlarged .sign-language-screen {
+  max-height: 62vh;
+}
+
+/* Docked at the bottom of the procedure panel: the lab's lower-left corner on desktop. */
+.procedure-ksl-dock {
+  flex-shrink: 0;
+  padding: 0.5rem 0.6rem;
+  border-top: 1px solid #e2e8f0;
+  background: #f8fafc;
+}
+
+/* Procedure panel collapsed: a small floating window in the lower-left corner. */
+.ksl-floating-slot {
+  position: fixed;
+  left: 3.6rem;
+  bottom: 0.75rem;
+  z-index: 50;
+  width: min(17rem, calc(100vw - 4.5rem));
+}
+
+@media (max-width: 900px) {
+  /* Phones and small tablets: the window sits in the page flow, below the instructions,
+     as a compact strip (video on the left, tabs and controls on the right) so the
+     workbench keeps as much room as possible. */
+  .procedure-panel-open.has-ksl {
+    max-height: calc(38vh + 4.5rem) !important;
+  }
+
+  .sign-language-window:not(.is-enlarged) {
+    display: grid;
+    grid-template-columns: minmax(7rem, 42%) 1fr;
+    grid-template-areas:
+      "screen head"
+      "screen controls"
+      "text text";
+    align-items: center;
+  }
+
+  .sign-language-window:not(.is-enlarged) .sign-language-screen {
+    grid-area: screen;
+    max-height: 7.5rem;
+  }
+
+  .sign-language-window:not(.is-enlarged) .sign-language-head {
+    grid-area: head;
+    flex-wrap: wrap;
+    align-self: end;
+  }
+
+  .sign-language-window:not(.is-enlarged) .sign-language-controls {
+    grid-area: controls;
+    flex-wrap: wrap;
+    align-self: start;
+  }
+
+  .sign-language-window:not(.is-enlarged) .sign-language-text {
+    grid-area: text;
+    max-height: 3.6rem;
+  }
+
+  .procedure-ksl-dock {
+    padding: 0.35rem 0.5rem;
+  }
+
+  /* Slightly smaller step text so the whole current instruction fits beside the window. */
+  .procedure-panel-open.has-ksl [data-step-index] span {
+    font-size: 1.1rem !important;
+  }
+
+  .procedure-panel-open.has-ksl [data-step-index] span + div,
+  .procedure-panel-open.has-ksl [data-step-index] div + span + div {
+    font-size: 1rem !important;
+  }
+
+  /* Win back the strip's height: tighten the BACK / NEXT row under it. */
+  .procedure-panel-open.has-ksl > .procedure-ksl-dock + div {
+    padding: 0.4rem 1rem !important;
+  }
+
+  .ksl-floating-slot {
+    position: static;
+    width: 100%;
+    padding: 0.4rem 0.5rem;
+    border-bottom: 1px solid #e2e8f0;
+    background: #f8fafc;
+  }
+
+  .sign-language-window.is-enlarged {
+    left: 0.5rem;
+    right: 0.5rem;
+    bottom: 0.5rem;
+    width: auto;
+  }
+}

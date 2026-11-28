@@ -490,7 +490,8 @@ const DraggableApparatus: React.FC<DraggableApparatusProps> = ({
 
     const handleAccessibleAction = (event: React.KeyboardEvent<HTMLDivElement>) => {
         if (event.key !== 'Enter' && event.key !== ' ') return;
-        if (isDragging || isDragDisabled) return;
+        // A litmus booklet cannot be dragged, but Enter / Space must still tear a strip from it.
+        if (isDragging || (isDragDisabled && item.type !== 'litmus-booklet')) return;
 
         event.preventDefault();
         event.stopPropagation();

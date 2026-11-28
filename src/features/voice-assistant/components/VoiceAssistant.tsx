@@ -298,6 +298,8 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
     const completedStepsRef = useRef(completedSteps);
     /** Whether a step (0-based) counts as done; refined once the step plans are defined. */
     const stepDoneRef = useRef<(index: number) => boolean>(index => completedStepsRef.current.includes(index + 1));
+    /** Whether a step (0-based) is one the learner does themselves (recording observations). */
+    const learnerStepRef = useRef<(index: number) => boolean>(() => false);
     const walkTokenRef = useRef(0);
     const walkTimerRef = useRef<number | null>(null);
     const [walkStep, setWalkStep] = useState<number | null>(null);
@@ -398,7 +400,9 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
         const last = index === steps.length - 1;
         const ask = stepDoneRef.current(index)
             ? 'This step is already done. Say okay to continue.'
-            : `${last ? 'That is the last step. ' : ''}Say okay or yes, and I will do it.`;
+            : learnerStepRef.current(index)
+                ? `${last ? 'That is the last step. ' : ''}This step is for you to do. Say okay and I will open the table and tell you how.`
+                : `${last ? 'That is the last step. ' : ''}Say okay or yes, and I will do it.`;
         const token = ++walkTokenRef.current;
         clearWalkTimer();
         say(`${prefix}Step ${index + 1} of ${steps.length}. ${endSentence(step.txt)} ${ask}`, () => armReprompt(token));
@@ -702,7 +706,9 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
         for (let fx = 0.1; fx <= 0.64; fx += 0.03) {
             for (const fy of [0.68, 0.6, 0.76, 0.84]) {
                 const point = { x: workspace.left + workspace.width * fx, y: workspace.top + workspace.height * fy };
-                if (point.x + halfW > sinkLeft || point.y + halfH > workspace.bottom - 8) continue;
+                // The bench narrows towards the back, so keep the whole item inside its front area.
+                const benchLeft = workspace.left + workspace.width * 0.13;
+                if (point.x - halfW < benchLeft || point.x + halfW > sinkLeft || point.y + halfH > workspace.bottom - 8) continue;
                 const distance = occupied.length ? Math.min(...occupied.map(r => gap(r, point))) : 9999;
                 // Prefer the upper rows (closer to the usual working area) when spots are equally free.
                 if (distance > bestDistance + 4) {
@@ -1397,6 +1403,11 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
         const onto = (id: string): PlaceTarget => ({ kind: 'item', ref: ref(id) });
         const act = (intent: Intent) => runIntentRef.current(intent);
         const move = (id: string, target: PlaceTarget) => act({ type: 'move', item: ref(id), target });
+        const waitUntil = async (check: () => boolean, timeoutMs: number) => {
+            const until = Date.now() + timeoutMs;
+            while (!check() && Date.now() < until) await wait(100);
+            return check();
+        };
         const byNumber = (id: string) => Number(id.match(/(\d+)$/)?.[1] || 0);
 
         const mortar = () => items().find(a => a.type === 'mortar');
@@ -1463,22 +1474,33 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
             const problem = await toBench(extract()?.id);
             if (problem) return problem;
             const beaker = extract()!;
-            const cleanDroppers = items().filter(a => a.type === 'dropper' && !a.label && !items().find(b => b.id === a.parentId && b.type === 'reagent-bottle'));
+            const cleanDroppers = items().filter(a => a.type === 'dropper'
+                && (!a.label || a.label === 'Hibiscus Extract')
+                && !items().find(b => b.id === a.parentId && b.type === 'reagent-bottle'));
             const dropper = cleanDroppers.find(d => !d.isStored) || cleanDroppers[0];
             if (!dropper) return 'I cannot find a clean dropper.';
             const outProblem = await toBench(dropper.id);
             if (outProblem) return outProblem;
             for (const tube of rackTubes(rackId)) {
                 if (get(tube.id)?.hasIndicator || !(get(tube.id)?.fullness)) continue;
-                // Dip the empty dropper into the extract and squeeze to draw some up.
+                // Dip the empty dropper into the extract. Dropping it in usually fills it; squeezing
+                // a full dropper would empty it back, so only squeeze if it is still empty.
                 if (!(get(dropper.id)?.fullness)) {
+                    // Lift it out of the last tube onto the bench first: things in a rack are drawn
+                    // larger, which throws off the aim from there straight into the beaker.
+                    if (items().find(a => a.id === get(dropper.id)?.parentId)?.type === 'test-tube') {
+                        await move(dropper.id, { kind: 'bench' });
+                        await wait(200);
+                    }
                     await move(dropper.id, onto(beaker.id));
-                    await wait(200);
-                    await act({ type: 'action', action: 'squeeze', item: ref(dropper.id) });
+                    if (!(await waitUntil(() => (get(dropper.id)?.fullness || 0) > 0, 900))) {
+                        await act({ type: 'action', action: 'squeeze', item: ref(dropper.id) });
+                        await waitUntil(() => (get(dropper.id)?.fullness || 0) > 0, 1200);
+                    }
                     if (!(get(dropper.id)?.fullness)) return 'I could not fill the dropper with hibiscus extract.';
                 }
                 await move(dropper.id, onto(tube.id));
-                await wait(300);
+                await waitUntil(() => !!get(tube.id)?.hasIndicator, 1200);
                 if (!get(tube.id)?.hasIndicator) return 'I could not add the indicator to every test tube.';
             }
             return null;
@@ -1516,13 +1538,13 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
             }
             return buttons.length ? null : 'There is nothing to verify yet. Record your results first.';
         };
-        const recordFor = (what: string) => ({
+        const recordFor = (what: string, example: string) => ({
             doing: 'opening the observation table',
             run: async () => {
                 await openTable();
                 return null;
             },
-            learner: `Now it is your turn. Look at each test tube and tell me ${what}. For example, say: record vinegar red. I will move on when every row is filled in.`,
+            learner: `Now it is your turn. Look at each test tube and tell me ${what}. For example, say: ${example}. I will move on once your results are recorded.`,
         });
 
         const plans: Record<ActivityId, StepPlan[]> = {
@@ -1595,15 +1617,20 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
                 { doing: 'moving the test tube rack to the workbench', run: () => toBench('test-tube-rack-act1') },
                 { doing: 'adding the six sample solutions to the test tubes', run: () => addSamples('test-tube-rack-act1') },
                 { doing: 'adding hibiscus extract to each test tube with a clean dropper', run: () => addIndicator('test-tube-rack-act1') },
-                recordFor('the colour you see in the Hibiscus Flower Indicator column'),
+                recordFor('the colour you see, for the Hibiscus Flower Indicator column', 'record vinegar red'),
                 { doing: 'putting the test tube rack back on the shelf', run: () => toCabinet('test-tube-rack-act1') },
             ],
             'Activity 3': [
                 { doing: 'moving the reference test tube rack to the workbench', run: () => toBench('test-tube-rack-reference') },
                 { doing: 'adding hydrochloric acid, sodium hydroxide and distilled water to the reference tubes', run: () => addSamples('test-tube-rack-reference') },
                 { doing: 'adding hibiscus extract to each reference tube', run: () => addIndicator('test-tube-rack-reference') },
-                { doing: 'moving the rack of tested solutions next to the reference rack', run: () => toBench('test-tube-rack-act1') },
-                recordFor('the colour of each sample and whether it is an acid, a base or neutral, by comparing it with the reference tubes'),
+                {
+                    doing: 'moving the rack of tested solutions next to the reference rack',
+                    run: async () => (get('test-tube-rack-act1')
+                        ? toBench('test-tube-rack-act1')
+                        : 'The rack of tested solutions comes from Activity 2. Finish Activity 2 and put the rack back on the shelf first'),
+                },
+                recordFor('the colour of each sample and whether it is an acid, a base or neutral, by comparing it with the reference tubes', 'record vinegar red, then record vinegar is acid'),
                 { doing: 'pressing verify for each solution', run: verifyAll, alwaysRun: true, done: () => true },
             ],
             'Activity 4': [
@@ -1611,9 +1638,9 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
                 { doing: 'adding the six sample solutions to the test tubes', run: () => addSamples('test-tube-rack-act4') },
                 { doing: 'tearing red litmus strips and dipping them into the test tubes', run: () => dipLitmus('red') },
                 { doing: 'tearing blue litmus strips and dipping them into the test tubes', run: () => dipLitmus('blue') },
-                recordFor('what happened to the red and the blue litmus paper'),
+                recordFor('what happened to the red and the blue litmus paper', 'record vinegar red litmus red, then record vinegar blue litmus red'),
                 {
-                    ...recordFor('whether each solution is an acid, a base or neutral'),
+                    ...recordFor('whether each solution is an acid, a base or neutral', 'record vinegar is acid'),
                     learner: 'Now classify each solution. For example, say: record vinegar is acid. I will press verify for each row once you have classified them.',
                     afterLearner: verifyAll,
                 },
@@ -1638,7 +1665,8 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
 
     useEffect(() => {
         stepDoneRef.current = isStepDone;
-    }, [isStepDone]);
+        learnerStepRef.current = index => !!stepPlan(activeActivity, index)?.learner;
+    }, [isStepDone, stepPlan, activeActivity]);
 
     const performStep = useCallback(async (index: number) => {
         const plan = stepPlan(activeActivity, index);
@@ -1685,7 +1713,7 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
     // If the learner completes the step being read (by hand, or by recording results), carry on.
     useEffect(() => {
         const walk = walkRef.current;
-        if (!walk || walk.performing || walk.failed || busyRef.current || !isStepDone(walk.index)) return;
+        if (!walk || walk.performing || walk.failed || busy || !isStepDone(walk.index)) return;
         const index = walk.index;
         const timer = window.setTimeout(() => {
             const current = walkRef.current;
@@ -1702,7 +1730,7 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
             })();
         }, 600);
         return () => window.clearTimeout(timer);
-    }, [completedSteps, apparatusList, activeActivity, advanceWalk, isStepDone, stepPlan]);
+    }, [busy, completedSteps, apparatusList, activeActivity, advanceWalk, isStepDone, stepPlan]);
 
     const processQueue = useCallback(async () => {
         if (busyRef.current) return;
@@ -1735,8 +1763,9 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({
                         say(`${intent.answer} Say okay to continue with the steps.`, () => armReprompt(token));
                         continue;
                     }
-                    // Any other real command means the learner wants to get on with the lab.
-                    if (intent.type !== 'readAllSteps') endWalkthrough();
+                    // Most commands (recording results, moving things by hand, asking questions) keep the
+                    // walkthrough going; it carries on once the step is done. Only these end it.
+                    if (['sleep', 'reset', 'nextActivity', 'previousActivity', 'goToActivity'].includes(intent.type)) endWalkthrough();
                 }
                 if (intent.type !== 'choose') pendingRef.current = null;
                 let message: string | null;

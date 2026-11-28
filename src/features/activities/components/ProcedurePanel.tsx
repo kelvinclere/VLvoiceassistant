@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { Check, ChevronRight, ChevronLeft, Volume2 } from 'lucide-react';
 import type { LabActivity } from '../../types/activities.js';
+import { SignLanguageToggle, SignLanguageWindow, type SignSegment } from '../../../shared/sign-language';
 
 type PanelState = 'open' | 'collapsed' | 'hidden';
 
@@ -14,6 +15,14 @@ interface ProcedurePanelProps {
   setPanelState: (state: PanelState) => void;
   onNextActivity?: () => void;
   onPreviousActivity?: () => void;
+  /** Sign language interpreter shown with the instructions (omit to leave it out). */
+  signLanguage?: {
+    enabled: boolean;
+    onEnabledChange: (enabled: boolean) => void;
+    segments: SignSegment[];
+    /** Changes when the learner moves to another step, so the window switches clip. */
+    followKey: string;
+  };
 }
 
 export default function ProcedurePanel({
@@ -25,6 +34,7 @@ export default function ProcedurePanel({
   setPanelState,
   onNextActivity,
   onPreviousActivity,
+  signLanguage,
 }: ProcedurePanelProps) {
   const stepsRef = useRef<HTMLDivElement | null>(null);
 
@@ -35,6 +45,18 @@ export default function ProcedurePanel({
       ?.querySelector(`[data-step-index="${readingStep - 1}"]`)
       ?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }, [readingStep]);
+
+  // With the sign language window open there is less room for the steps, so keep the
+  // current step at the top of the list (scrolling only the list, never the page).
+  const kslOn = !!signLanguage?.enabled;
+  const focusStep = readingStep ?? activeStep;
+  useEffect(() => {
+    if (!kslOn || panelState !== 'open' || !focusStep) return;
+    const scroller = stepsRef.current;
+    const step = scroller?.querySelector<HTMLElement>(`[data-step-index="${focusStep - 1}"]`);
+    if (!scroller || !step) return;
+    scroller.scrollTop += step.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 4;
+  }, [kslOn, focusStep, panelState, activity.id]);
 
   if (panelState === 'hidden') {
     return null;
@@ -50,8 +72,18 @@ export default function ProcedurePanel({
     ? (stepsProgress.length > 0 ? stepsProgress.length : 0)
     : currentStepIdx);
 
+  const signWindow = signLanguage?.enabled ? (
+    <SignLanguageWindow
+      segments={signLanguage.segments}
+      defaultSegmentId="step"
+      followKey={signLanguage.followKey}
+      onHide={() => signLanguage.onEnabledChange(false)}
+    />
+  ) : null;
+
   if (panelState === 'collapsed') {
     return (
+      <>
       <div
         className="left-panel panel-collapsed"
         style={{
@@ -96,12 +128,14 @@ export default function ProcedurePanel({
           title={activity.label}
         />
       </div>
+      {signWindow && <div className="ksl-floating-slot">{signWindow}</div>}
+      </>
     );
   }
 
   return (
     <div
-      className="procedure-panel-open"
+      className={`procedure-panel-open ${signWindow ? 'has-ksl' : ''}`}
       style={{
         width: 'clamp(18rem, 20vw, 22rem)',
         minWidth: 'min(280px, 82vw)',
@@ -151,7 +185,12 @@ export default function ProcedurePanel({
         </button>
       </div>
 
-      <div ref={stepsRef} style={{ flex: 1, overflowY: 'auto' }}>
+      {signLanguage && (
+        <div className="flex justify-end border-b border-slate-200 bg-white px-3 py-1.5">
+          <SignLanguageToggle enabled={signLanguage.enabled} onChange={signLanguage.onEnabledChange} />
+        </div>
+      )}
+      <div ref={stepsRef} style={{ flex: 1, overflowY: 'auto', minHeight: '6rem' }}>
         <div
           style={{
             padding: '14px 16px',
@@ -232,6 +271,7 @@ export default function ProcedurePanel({
           </div>
         </div>
       </div>
+      {signWindow && <div className="procedure-ksl-dock">{signWindow}</div>}
       {(onPreviousActivity || onNextActivity) && (
         <div
           style={{
